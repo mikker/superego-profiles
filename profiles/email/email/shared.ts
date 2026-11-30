@@ -2,6 +2,10 @@
 
 /** The pane: mailboxes, a mailbox's threads, a message, and the composer. A pane kind of this id. */
 export const PANE = 'email'
+/** The Email space: the client in the main area, opened from the Email section in the rail. */
+export const SPACE = 'email.inbox'
+/** The profile a thread started from the space runs. */
+export const PROFILE = 'email'
 /** The account as it stands (`EmailState`): a live value. */
 export const STATE = 'email.state'
 /** Sends waiting on the user's yes, per thread (`PendingSend[]`): a scoped value. */

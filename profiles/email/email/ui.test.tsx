@@ -2,7 +2,7 @@
 // The pane as the window draws it, over the daemon half and a fake Fastmail: setup, the list, a message in its
 // sandboxed frame, triage, and the card that asks before the agent sends.
 import { afterEach, expect, it } from 'vitest'
-import { callTool, daemonMachine, mountUi, say, testDaemon, type TestDaemon, type TestWindow } from 'superego/testing'
+import { callTool, daemonMachine, mountUi, say, testDaemon, testThread, type TestDaemon, type TestWindow } from 'superego/testing'
 import ui from './ui.tsx'
 import { startFakeJmap, TOKEN, type FakeJmap } from './fake-jmap.ts'
 import { PENDING, STATE, type EmailState, type PendingSend } from './shared.ts'
@@ -23,7 +23,7 @@ async function start(model: NonNullable<Parameters<typeof testDaemon>[0]>['model
     await daemon.setSecret('email.token', TOKEN)
     await (await daemon.watch<EmailState>(STATE)).until((s) => s?.state === 'ready', 'connected')
   }
-  shown = await mountUi({ machines: [daemonMachine(daemon)], profile: { extensions: [ui] } })
+  shown = await mountUi({ machines: [daemonMachine(daemon)], profile: { extensions: [ui], global: true } })
   return thread
 }
 
@@ -65,6 +65,7 @@ it('archives the thread shown with its button, moves on, and undoes', async () =
   await shown!.until(() => server!.emails.find((e) => e.id === 'm5')!.mailboxIds['mb-archive'] === true, 'archived')
   await shown!.until(() => pane.find('.em-subject')?.textContent === 'Re: Lunch on Friday?', 'the next one')
   await shown!.until(() => pane.text().includes('archived 1 message'), 'the status')
+  await shown!.until(() => Boolean(pane.find('.em-toolbar [aria-label="Undo archive"]')), 'the undo button')
   await pane.click('.em-toolbar [aria-label="Undo archive"]')
   await shown!.until(() => server!.emails.find((e) => e.id === 'm5')!.mailboxIds['mb-inbox'] === true, 'back in the inbox')
 })
@@ -143,4 +144,26 @@ it('shows the inbox count in the header', async () => {
   const thread = await start()
   const header = await shown!.render({ view: 'email.unread', place: 'header', thread: thread.id })
   await shown!.until(() => header.text().includes('4/5'), 'the count')
+})
+
+it('has a section of its own: mailboxes in the sidebar pick what the Email space shows, and New message composes there', async () => {
+  await start()
+  const side = await shown!.render({ view: 'email.section', place: 'sidebar' })
+  await shown!.until(() => side.text().includes('Newsletters'), 'the mailboxes')
+  expect(side.text()).toContain('me@example.com')
+  await side.click('Archive')
+  await shown!.until(() => shown!.space()?.kind === 'email.inbox', 'the space open')
+  const space = await shown!.render({ space: { kind: 'email.inbox', params: {} } })
+  await shown!.until(() => space.find('.em-title')?.textContent === 'Archive', 'the archive in the space')
+  expect(space.find('.em-sidebar')).toBeNull()
+  await side.click('Inbox')
+  await shown!.until(() => space.text().includes('The Weekly Digest'), 'the inbox in the space')
+  await side.click('New message')
+  await shown!.until(() => Boolean(space.find('.em-compose')), 'the composer in the space')
+})
+
+it('shows the inbox count in the header of Email threads only', async () => {
+  await start()
+  const other = await shown!.render({ view: 'email.unread', place: 'header', thread: testThread({ profile: null }) }).catch(() => null)
+  expect(other?.text() ?? '').toBe('')
 })

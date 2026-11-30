@@ -1,16 +1,18 @@
-// email, UI half: the mail pane (mailboxes, a mailbox's threads, the message, the composer), Snailblaze's triage keys,
+// email, UI half: the mail pane (mailboxes, a mailbox's threads, the message, the composer), the Email section (a rail
+// button, a sidebar of mailboxes and Email's threads, and the same client as a space with its thread docked), Snailblaze's triage keys,
 // the inbox count in the thread's header, the card over the composer that asks before the agent sends, and how the
 // email tools' calls look in the transcript.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArchiveIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, Button, call, CaretLeftIcon, CopyIcon, defineAction, defineUiExtension, has, Menu,
-  PaneMessage, PaperclipIcon, PencilSimpleIcon, ShieldWarningIcon, Switch, TextArea, TextField, useDispatch, useMethod, useValue,
-  type PaneProps, type SlotProps, type ToolRowCall, type ViewProps,
+  PaneMessage, PaperclipIcon, PencilSimpleIcon, RailButton, ShieldWarningIcon, StatusGlyph, Switch, TextArea, TextField, useDispatch,
+  useMachines, useMethod, useSelection, useSpaceTitle, useThreads, useValue,
+  type PaneProps, type SidebarRailProps, type SlotProps, type SpaceProps, type Store, type ToolRowCall, type ViewProps,
 } from 'superego/ui'
 import { renderMarkdown } from './markdown.ts'
 import { darkens, fitToWidth, hasRemoteContent, keepDarkMail, luminance, messageDocument, readerMode as toReader, type Palette } from './render.ts'
 import {
-  about, displayAddr, findMailbox, mailboxName, matchSender, NO_STATE, PANE, parseAddrs, PENDING, roleMailbox, senderDomain,
+  about, displayAddr, findMailbox, mailboxName, matchSender, NO_STATE, PANE, parseAddrs, PENDING, PROFILE, roleMailbox, senderDomain, SPACE,
   senderEmail, STATE, type Addr, type Attachment, type Detail, type DraftInput, type EmailState, type ListResult, type LoadedDraft,
   type Mailbox, type MoveMode, type PendingSend, type Summary, type Thread,
 } from './shared.ts'
@@ -312,8 +314,25 @@ function Composer({ machine, compose, onClose, onStatus, dark }: {
 
 type Params = { mailbox?: string; message?: string; draft?: string; search?: string }
 
+/**
+ * In the Email space, the section's sidebar holds the mailboxes: the client follows the one picked there (`mailbox`,
+ * with `at` changing on each pick), opens the composer when New message is pressed there (`compose` changing), and
+ * shows a message a link asked for (`message`).
+ */
+type Section = {
+  mailbox: string
+  at: number
+  setMailbox(ref: string): void
+  /** Asks waiting for the client, cleared by the space once it has them: New message pressed, a message to show. */
+  compose?: number
+  message?: { id: string; at: number }
+}
+
 function EmailPane({ machine, pane }: PaneProps) {
-  const params = (pane.params ?? {}) as Params
+  return <EmailClient machine={machine} params={(pane.params ?? {}) as Params} />
+}
+
+function EmailClient({ machine, params, section }: { machine: Machine; params: Params; section?: Section }) {
   const state = useValue<EmailState>(machine, STATE) ?? NO_STATE
   const dispatch = useDispatch()
   const ready = has(machine, 'ext:email') && machine.state === 'connected' && state.state === 'ready'
@@ -329,7 +348,9 @@ function EmailPane({ machine, pane }: PaneProps) {
   const narrow = width < 760
   const wide = width >= 1100
 
-  const [mailboxRef, setMailboxRef] = useState(params.mailbox ?? 'inbox')
+  const [ownMailbox, setOwnMailbox] = useState(params.mailbox ?? 'inbox')
+  const mailboxRef = section ? section.mailbox : ownMailbox
+  const setMailboxRef = section ? section.setMailbox : setOwnMailbox
   const [search, setSearch] = useState(params.search ?? '')
   const [query, setQuery] = useState(params.search ?? '')
   const [showIgnored, setShowIgnored] = useState(false)
@@ -354,6 +375,15 @@ function EmailPane({ machine, pane }: PaneProps) {
   useEffect(() => { if (params.mailbox) setMailboxRef(params.mailbox) }, [params.mailbox])
   useEffect(() => { if (params.message) { setViewing(params.message); setSelected(undefined); setNarrowView('message') } }, [params.message])
   useEffect(() => { if (params.search !== undefined) { setSearch(params.search); setQuery(params.search) } }, [params.search])
+  // The section's sidebar: a mailbox picked there leaves any search; New message there opens the composer; a link
+  // followed to a message shows it.
+  const sectionAt = section?.at ?? 0
+  const composeAt = section?.compose
+  const messageAt = section?.message?.at
+  const firstPick = useRef(sectionAt)
+  useEffect(() => { if (sectionAt !== firstPick.current) { setQuery(''); setSearch(''); setSelected(undefined); setNarrowView('list') } }, [sectionAt])
+  useEffect(() => { if (composeAt) newMessage() }, [composeAt])
+  useEffect(() => { if (section?.message) { setViewing(section.message.id); setSelected(undefined); setNarrowView('message') } }, [messageAt])
 
   const box = findMailbox(state.mailboxes, mailboxRef) ?? roleMailbox(state.mailboxes, 'inbox')
   const isDrafts = box?.role === 'drafts'
@@ -528,7 +558,8 @@ function EmailPane({ machine, pane }: PaneProps) {
         }
       }
     })()
-    if (handled) event.preventDefault()
+    // Handled here, it's the pane's: stop it reaching the window's own shortcuts (⌃D/⌃U scroll the thread too).
+    if (handled) { event.preventDefault(); event.stopPropagation() }
   }
 
   const triage = state.prefs.mailboxes.map((ref) => findMailbox(state.mailboxes, ref)).filter((m): m is Mailbox => Boolean(m))
@@ -550,7 +581,7 @@ function EmailPane({ machine, pane }: PaneProps) {
   // The other mailboxes a message is in: Fastmail's labels.
   const labels = (m: Summary) => m.mailboxIds.filter((id) => id !== box?.id).map((id) => state.mailboxes.find((b) => b.id === id)).filter((b): b is Mailbox => Boolean(b))
 
-  const showSidebar = wide || sidebar
+  const showSidebar = !section && (wide || sidebar)
   const showList = !narrow || narrowView === 'list'
   const showMessage = !narrow || narrowView === 'message'
 
@@ -569,7 +600,7 @@ function EmailPane({ machine, pane }: PaneProps) {
   const listEl = showList && (
     <section className="em-list" aria-label="Threads">
       <div className="em-list-head">
-        {!wide && <button type="button" className="em-icon" aria-label="Mailboxes" onClick={() => setSidebar(!sidebar)}><EnvelopeIcon size={16} /></button>}
+        {!wide && !section && <button type="button" className="em-icon" aria-label="Mailboxes" onClick={() => setSidebar(!sidebar)}><EnvelopeIcon size={16} /></button>}
         <strong className="em-title">{query ? `Search${mailboxRef === '*' ? '' : ` in ${box ? mailboxName(box) : ''}`}` : box ? mailboxName(box) : ''}</strong>
         {box && !query && <span className="em-muted">{count(box.unread)}/{count(box.total)}</span>}
         <span className="em-spacer" />
@@ -769,12 +800,106 @@ function ThreadRow({ thread, labels, selected, onClick }: { thread: Thread; labe
   )
 }
 
-// The inbox's unread count, in the thread's header.
+// The Email section: a rail button with the inbox's unread count, a sidebar of mailboxes and the threads started from
+// Email, and the space in the main area (the client without its own mailboxes) with its thread docked beside it.
+
+type Picked = { ref: string; at: number }
+type Stores = {
+  picked: Store<Picked>
+  compose: Store<number | null>
+  message: Store<{ id: string; at: number } | null>
+  /** The space on screen now, and its thread: links followed from it show their message in it. */
+  shown: Store<{ machine: string; thread: string | null } | null>
+}
+
+/** The machine Email runs on: the one this global profile is on, as views are told; else the first with it. */
+const emailMachine = (machines: Machine[]) => machines.find((m) => has(m, 'ext:email') && m.state === 'connected')
+
+function EmailRailButton({ open, show }: SidebarRailProps) {
+  const machine = emailMachine(useMachines())
+  const state = useValue<EmailState>(machine, STATE)
+  const inbox = state?.state === 'ready' ? roleMailbox(state.mailboxes, 'inbox') : undefined
+  const unread = inbox?.unread ?? 0
+  return (
+    <RailButton label={unread ? `Email, ${unread} unread` : 'Email'} on={open} className="em-rail" onClick={() => show(true)}>
+      <EnvelopeIcon size={18} aria-hidden />
+      {unread > 0 && <span className="em-rail-badge" aria-hidden>{unread > 99 ? '99+' : unread}</span>}
+    </RailButton>
+  )
+}
+
+function EmailSidebar({ machine, stores }: ViewProps<'window'> & { stores: Stores }) {
+  const state = useValue<EmailState>(machine, STATE) ?? NO_STATE
+  const picked = stores.picked.use()
+  const shown = stores.shown.use()
+  const threads = useThreads(machine?.id ?? '')
+  const { selection } = useSelection()
+  const dispatch = useDispatch()
+  if (!machine) return <div className="em-side"><div className="em-empty">No machine runs Email.</div></div>
+  const openSpace = () => dispatch('space.open', { kind: SPACE, params: {}, machine: machine.id }).catch((e: Error) => console.error('[email] opening the space failed:', e))
+  const pick = (ref: string) => { stores.picked.set({ ref, at: Date.now() }); if (!shown) void openSpace() }
+  const compose = () => { stores.compose.set(Date.now()); if (!shown) void openSpace() }
+  const triage = state.prefs.mailboxes.map((ref) => findMailbox(state.mailboxes, ref)).filter((m): m is Mailbox => Boolean(m))
+  const others = state.mailboxes.filter((m) => !triage.includes(m))
+  const current = findMailbox(state.mailboxes, picked.ref) ?? roleMailbox(state.mailboxes, 'inbox')
+  const ours = (threads ?? []).filter((t) => t.profile?.name === PROFILE).slice(0, 12)
+  return (
+    <nav className="em-side" aria-label="Email">
+      <Button variant="primary" onClick={compose} disabled={state.state !== 'ready'}><PencilSimpleIcon size={14} /> New message</Button>
+      {state.state === 'no-token' && <button type="button" className="em-link em-side-note" onClick={() => void openSpace()}>Set up Email…</button>}
+      {state.state === 'connecting' && <div className="em-side-note em-muted">Connecting to Fastmail…</div>}
+      {state.state === 'error' && <div className="em-side-note em-error">{state.error}</div>}
+      <div className="em-boxes">
+        {triage.map((m, i) => <MailboxRow key={m.id} mailbox={m} selected={Boolean(shown) && m.id === current?.id} hint={i < 9 ? String(i + 1) : undefined} onClick={() => pick(m.id)} />)}
+        {others.length > 0 && <div className="em-boxes-label">Mailboxes</div>}
+        {others.map((m) => <MailboxRow key={m.id} mailbox={m} selected={Boolean(shown) && m.id === current?.id} onClick={() => pick(m.id)} />)}
+      </div>
+      {ours.length > 0 && <>
+        <div className="em-boxes-label">Threads</div>
+        <div className="em-boxes">
+          {ours.map((t) => (
+            <button type="button" key={t.id} title={t.title}
+              className={`em-box em-side-thread${(shown?.thread ?? selection?.thread) === t.id ? ' em-selected' : ''}`}
+              onClick={() => void dispatch('thread.select', { machine: machine.id, thread: t.id })}>
+              <StatusGlyph status={t.status} />
+              <span className="em-clip">{t.title}</span>
+            </button>
+          ))}
+        </div>
+      </>}
+      <div className="em-muted em-account">{state.username}</div>
+    </nav>
+  )
+}
+
+function EmailSpace({ machine, thread, stores }: SpaceProps & { stores: Stores }) {
+  const state = useValue<EmailState>(machine, STATE) ?? NO_STATE
+  const picked = stores.picked.use()
+  const compose = stores.compose.use()
+  const message = stores.message.use()
+  useEffect(() => {
+    const here = { machine: machine.id, thread: thread?.id ?? null }
+    stores.shown.set(here)
+    return () => { if (stores.shown.get()?.machine === here.machine) stores.shown.set(null) }
+  }, [machine.id, thread?.id])
+  const box = findMailbox(state.mailboxes, picked.ref)
+  useSpaceTitle(box ? mailboxName(box) : picked.ref === '*' ? 'All mail' : undefined)
+  // The client has taken them by now (a child's effects run first): taken once, not again when the space comes back.
+  useEffect(() => { if (compose) stores.compose.set(null) }, [compose])
+  useEffect(() => { if (message) stores.message.set(null) }, [message])
+  const section: Section = {
+    mailbox: picked.ref, at: picked.at, compose: compose ?? undefined, message: message ?? undefined,
+    setMailbox: (ref) => stores.picked.set({ ref, at: stores.picked.get().at }),
+  }
+  return <div className="em-space"><EmailClient machine={machine} params={{}} section={section} /></div>
+}
+
+// The inbox's unread count, in the header of Email's threads.
 
 function UnreadPill({ machine, thread }: ViewProps<'thread'>) {
   const state = useValue<EmailState>(machine, STATE)
   const dispatch = useDispatch()
-  if (!state || state.state !== 'ready') return null
+  if (!state || state.state !== 'ready' || thread.profile?.name !== PROFILE) return null
   const inbox = roleMailbox(state.mailboxes, 'inbox')
   if (!inbox) return null
   return (
@@ -848,7 +973,27 @@ export default defineUiExtension({
   ...about,
   setup(superego) {
     superego.style(STYLE)
-    superego.pane(PANE, { title: 'Email', icon: EnvelopeIcon, menu: true, component: EmailPane, width: 0.6 })
+    superego.pane(PANE, { title: 'Email', icon: EnvelopeIcon, menu: true, component: EmailPane })
+
+    const stores: Stores = {
+      picked: superego.store<Picked>('picked', { ref: 'inbox', at: 0 }, { persist: true }),
+      compose: superego.store<number | null>('compose', null),
+      message: superego.store<{ id: string; at: number } | null>('message', null),
+      shown: superego.store<{ machine: string; thread: string | null } | null>('shown', null),
+    }
+    superego.view('email.section', {
+      title: 'Email', icon: EnvelopeIcon, context: 'window', fits: ['sidebar'], default: 'sidebar',
+      component: (props) => <EmailSidebar {...props} stores={stores} />,
+      railButton: EmailRailButton,
+    })
+    superego.space(SPACE, {
+      title: 'Email',
+      icon: EnvelopeIcon,
+      component: (props) => <EmailSpace {...props} stores={stores} />,
+      about: () => "The user has their mail open in the Email space beside you: a mailbox's threads and one message. The email_* tools work on the same mailbox.",
+      profile: PROFILE,
+      agent: 'docked',
+    })
     superego.view('email.unread', { title: 'Inbox', icon: EnvelopeIcon, context: 'thread', fits: ['header'], default: 'header', component: UnreadPill })
     superego.slot('composer.above', PendingSends)
     // `email:<id>` links (copied from the toolbar or written by the agent) open that message in the Email pane.
@@ -856,7 +1001,14 @@ export default defineUiExtension({
       match: 'email:',
       async open(href, { machine, thread }) {
         const id = href.slice('email:'.length).trim()
-        if (!machine || !thread || !id) return 'not an email'
+        if (!machine || !id) return 'not an email'
+        // From the space, or the thread docked to it: in the space. Elsewhere: in the thread's pane.
+        const here = stores.shown.get()
+        if (!thread || (here?.machine === machine && here.thread === thread.id)) {
+          stores.message.set({ id, at: Date.now() })
+          await superego.dispatch('space.open', { kind: SPACE, params: {}, machine })
+          return undefined
+        }
         await superego.dispatch('pane.open', { thread: thread.id, kind: PANE, params: { message: id } }, { machine })
         return undefined
       },
@@ -949,6 +1101,12 @@ const STYLE = `
 .em-compose-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .em-button-like { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; padding: 4px 8px; border-radius: var(--superego-radius); }
 .em-button-like:hover { background: var(--superego-hover); }
+.em-space { flex: 1; display: flex; min-width: 0; min-height: 0; height: 100%; }
+.em-side { display: flex; flex-direction: column; gap: 8px; padding: 4px 8px 10px; height: 100%; min-height: 0; overflow: auto; font-size: 13px; }
+.em-side-note { padding: 0 8px; font-size: 12px; text-align: left; }
+.em-side-thread { gap: 8px; }
+.em-rail { position: relative; }
+.em-rail-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; background: var(--superego-accent); color: var(--superego-accent-text, #fff); font-size: 9.5px; font-weight: 600; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .em-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--superego-border); border-radius: 99px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; font-variant-numeric: tabular-nums; }
 .em-confirm { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--superego-accent); border-radius: var(--superego-radius-lg, 10px); background: var(--superego-raised); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .em-confirm-head { display: flex; align-items: center; gap: 6px; }
