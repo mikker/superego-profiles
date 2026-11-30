@@ -4,9 +4,11 @@
 export const STATE = 'tickets.state'
 /** The pane: the folder's tickets, a list and the one picked. A pane kind of this id. */
 export const PANE = 'tickets'
+/** A ticket as a mention, `@ticket:<id>`: the agent's told which, and to read it with tickets_show. */
+export const MENTION = 'ticket'
 
 export const about = {
-  name: 'tickets', version: '1.0.0', api: '^5', title: 'Tickets',
+  name: 'tickets', version: '1.1.0', api: '^5.23', title: 'Tickets',
   panes: { [PANE]: "this folder's tk tickets (.tickets): a list to filter and search, and one ticket rendered. Params (all optional): { id } to show that ticket, { query } to search (words, type:bug, #tag, p1), { status: 'open' | 'closed' | 'all' }" },
 }
 

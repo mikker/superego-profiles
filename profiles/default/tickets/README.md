@@ -11,6 +11,9 @@ files change. Read-only: creating, starting, closing and editing tickets stays w
   one at a time with a way back (Esc, or *Tickets*).
 - **Header pill**: the count of open and in-progress tickets (a quiet ring and a number), shown only where the folder
   has tickets and some are open. Click it for the pane. Right-click it to hide it, like any header view.
+- **Mentions**: `@ticket:` in the composer offers the folder's tickets (open ones first), and the pane's @ puts the
+  ticket shown in the message, as `@ticket:<id>`. The agent's told which ticket it is, how it stands, and to read it
+  with `tickets_show`; sent, it links to the ticket in the pane.
 - **Agent tools**, only in threads whose folder has a `.tickets`: `tickets_search` (words and filters, one line per
   ticket) and `tickets_show` (one ticket in full, with what it names). And one line in the prompt: tickets live in
   `.tickets`, and changing them goes through `tk`.

@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile, unlink, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { defineDaemonExtension } from 'superego'
 import { callTool, say, testDaemon, type TestDaemon } from 'superego/testing'
 import { findTicketsDir, TicketIndex } from './index.ts'
 import { formatRow, parseQuery, parseTicket, resolve, rowOf, search } from './tickets.ts'
@@ -275,6 +276,26 @@ describe('the agent', () => {
     expect(calls[3]!.result?.text).toContain('No ticket nope')
     // And a line saying where they are, and that tk writes them.
     expect(await daemon.transcript(thread)).toContain(`tk tickets in ${join(root, '.tickets')}`)
+  })
+
+  it('is told what a @ticket mention names: which ticket, how it stands, and how to read it', async () => {
+    const root = await project([{ id: 'h-1', title: 'Crash on launch', type: 'bug', priority: 0 }, { id: 'h-2', title: 'Polish settings', status: 'in_progress' }])
+    // What the thread's resolver of `@ticket:` says of one, as the Mentions extension asks it as a message is sent.
+    const asker = defineDaemonExtension({
+      name: 'asker',
+      setup(superego) {
+        superego.method('asker.ticket', async ({ thread, id }) => {
+          const resolve = superego.mentionResolver('ticket', await superego.threads.get(String(thread)))
+          return resolve ? `${resolve.noun}: ${(await resolve({ ref: `@ticket:${String(id)}`, id: String(id) })) ?? 'nothing'}` : 'no resolver'
+        })
+      },
+    })
+    daemon = await testDaemon({ profile, extensions: [asker] })
+    const thread = await daemon.thread(undefined, { cwd: root })
+    const said = (id: string) => daemon!.call<string>('asker.ticket', { thread: thread.id, id })
+    expect(await said('h-1')).toBe('tk ticket: "Crash on launch", open bug, priority 0. Read it with tickets_show (id: "h-1").')
+    expect(await said('h-2')).toBe('tk ticket: "Polish settings", in progress task, priority 2. Read it with tickets_show (id: "h-2").')
+    expect(await said('h-9')).toBe('tk ticket: nothing')
   })
 
   it('has no ticket tools where there are no tickets', async () => {
