@@ -14,6 +14,8 @@ import {
   senderEmail, STATE, type Addr, type Attachment, type Detail, type DraftInput, type EmailState, type ListResult, type LoadedDraft,
   type Mailbox, type MoveMode, type PendingSend, type Summary, type Thread,
 } from './shared.ts'
+import { usePaneMention } from 'superego/ui'
+import { FIND, MENTION } from './shared.ts'
 
 type Machine = PaneProps['machine']
 
@@ -382,6 +384,8 @@ function EmailPane({ machine, pane }: PaneProps) {
 
   const detailState = useMethod<Detail>(machine.id, 'email.message', { id: viewing }, { enabled: ready && Boolean(viewing) })
   const detail = detailState.data?.summary.id === viewing ? detailState.data : undefined
+  // The message shown, for the pane's @.
+  usePaneMention(detail ? { kind: MENTION, id: detail.summary.id, title: detail.summary.subject || '(no subject)' } : undefined)
   useEffect(() => { setRemoteOnce(undefined); setLightPaper(false); setShowThread(false) }, [viewing])
 
   // Mark what's shown read.
@@ -868,6 +872,15 @@ export default defineUiExtension({
       when: (context) => Boolean(context.selection?.thread),
       run: (_params, context) => context.selection && context.dispatch('pane.open', { thread: context.selection.thread, kind: PANE }, { machine: context.selection.machine }),
     }))
+    // `@email:` offers the messages its words find (the inbox's newest, before any): sent, it links to the message.
+    superego.composer.mention({
+      kind: MENTION, title: 'Email', icon: EnvelopeIcon,
+      async search(query, { machine }) {
+        if (!has(machine, 'ext:email') || machine.state !== 'connected') return []
+        const found = await call<Summary[]>(machine.id, FIND, { query })
+        return found.map((m) => ({ id: m.id, label: m.subject || '(no subject)', detail: m.from.map(displayAddr).join(', '), order: Date.parse(m.receivedAt) || 0 }))
+      },
+    })
     for (const [name, verbs] of Object.entries(VERBS)) superego.tool(name, { icon: EnvelopeIcon, verbs, subject, phrase: (n) => `used email ${n === 1 ? 'once' : `${n} times`}` })
   },
 })
