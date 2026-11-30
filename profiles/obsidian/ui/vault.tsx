@@ -4,7 +4,6 @@
 import {
   call, defineAction, defineUiExtension, parseWikilink, RailButton, TreeStructureIcon, useDispatch, type ViewProps,
 } from 'superego/ui'
-import { obj, str } from 'superego'
 import { about, PROFILE, SPACE, type NoteInfo } from '../shared.ts'
 import { GraphPane } from './graph.tsx'
 import { NotePane, noteTitle, ours, noteName } from './note.tsx'
@@ -46,7 +45,8 @@ export default defineUiExtension({
     }
     superego.view('vault.rail', { title: 'Vault', icon: TreeStructureIcon, context: 'window', fits: ['rail', 'drawer'], default: 'rail', narrow: 'drawer', component: VaultButton })
     superego.action(defineAction({
-      id: 'vault.settings', title: 'Choose the Obsidian vault', params: obj({ machine: str() }),
+      id: 'vault.settings', title: 'Choose the Obsidian vault',
+      params: { type: 'object', properties: { machine: { type: 'string' } }, required: ['machine'], additionalProperties: false } as const,
       run: ({ machine }, context) => context.openSettings(machine),
     }))
 
