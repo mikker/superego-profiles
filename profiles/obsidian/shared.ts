@@ -1,11 +1,16 @@
 // What vault is, for both halves (spread into each), and the shapes they share.
 export const about = {
-  name: 'vault', version: '1.1.0', api: '^5', title: 'Vault',
+  name: 'vault', version: '1.2.0', api: '^5.23', title: 'Vault',
   panes: {
     graph: 'the vault as a graph of notes and their [[links]], coloured by top folder. Params: { focus?: "path/of/note.md" } centres it on a note.',
     note: 'a note rendered, its [[links]] clickable, with its backlinks. Params: { path: "path/of/note.md" }.',
   },
 }
+
+/** A note as a mention, `@note:<path in the vault>`: the agent's told which, and where to read it. */
+export const MENTION = 'note'
+/** `vault.notes`, `{ thread?, query, limit? }`: the notes whose title or path has every word of `query`, best first. */
+export const FIND = 'vault.notes'
 
 /** The machine setting holding the vault's folder: one vault, used where a thread's own folder isn't one. */
 export const SETTING = 'vault.path'

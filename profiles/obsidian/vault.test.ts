@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { callTools, say, testDaemon, type TestDaemon } from 'superego/testing'
-import type { ThreadInfo } from 'superego'
-import type { Graph, NoteInfo, VaultList } from './shared.ts'
+import { defineDaemonExtension, type ThreadInfo } from 'superego'
+import type { Graph, NoteEntry, NoteInfo, VaultList } from './shared.ts'
 
 const profile = new URL('.', import.meta.url).pathname
 const NOTES: Record<string, string> = {
@@ -190,4 +190,29 @@ it('lists the vault set, newest first, and keeps the list current as notes chang
   await daemon.dispatch('settings.set', { key: 'vault.path', value: '' })
   await list.until((v) => v.root === null && v.notes.length === 0, 'unset')
   await list.stop()
+})
+
+/** What a thread's resolver of `@note:` says of one, as the Mentions extension asks it as a message is sent. */
+const asker = defineDaemonExtension({
+  name: 'asker',
+  setup(superego) {
+    superego.method('asker.note', async ({ thread, id }) => {
+      const resolve = superego.mentionResolver('note', await superego.threads.get(String(thread)))
+      return resolve ? `${resolve.noun}: ${(await resolve({ ref: `@note:${String(id)}`, id: String(id) })) ?? 'nothing'}` : 'no resolver'
+    })
+  },
+})
+
+it('offers notes to @note: as typed, and names a @note mention to the agent: which note, and where to read it', async () => {
+  daemon = await testDaemon({ profile, extensions: [asker] })
+  const inVault = await daemon.thread(undefined, { cwd: vault })
+  const found = (query: string) => daemon!.call<NoteEntry[]>('vault.notes', { thread: inVault.id, query })
+  expect((await found('alpha')).map((n) => n.path)).toEqual(['Projects/Alpha.md'])
+  expect((await found('proj')).map((n) => n.path)).toEqual(['Projects/Alpha.md'])
+  expect((await found('')).length).toBe(4)
+
+  const said = (thread: ThreadInfo, id: string) => daemon!.call<string>('asker.note', { thread: thread.id, id })
+  expect(await said(inVault, 'Projects/Alpha.md')).toBe(`note: "Alpha", in the vault at ${vault}, linked from 2 notes. Read it with the file tools ("Projects/Alpha.md").`)
+  expect(await said(inVault, 'Beta')).toBe(`note: "Beta", in the vault at ${vault}, linked from 2 notes. Read it with the file tools ("Beta.md").`)
+  expect(await said(inVault, 'Nope')).toBe('note: nothing')
 })

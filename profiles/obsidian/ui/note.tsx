@@ -2,9 +2,10 @@
 // the notes linking to it below. Show in graph centres the graph on it. The Vault space shows notes with the same view.
 // [[wikilinks]] are this profile's: anywhere in its threads (a message, ⌃O, a note), [[Note#Heading|alias]] opens the
 // note pane on the note the vault's rules find (a path, a title anywhere in the vault, an alias), at that heading.
+// `@note:` offers the vault's notes in its threads, and the pane's @ puts the note shown in the message.
 import type { ReactNode } from 'react'
-import { Button, FileEditor, has, PaneMessage, TextEditor, useDispatch, useMethod, type MachineEntry, type PaneProps, type ThreadInfo } from 'superego/ui'
-import { PROFILE, type NoteInfo } from '../shared.ts'
+import { Button, call, FileEditor, has, PaneMessage, TextEditor, TreeStructureIcon, useDispatch, useMethod, usePaneMention, type MachineEntry, type PaneProps, type ThreadInfo, type UiApi } from 'superego/ui'
+import { FIND, MENTION, PROFILE, type NoteEntry, type NoteInfo } from '../shared.ts'
 
 type Params = { path?: string; heading?: string; block?: string }
 
@@ -15,6 +16,8 @@ export function NotePane({ machine, thread, pane }: PaneProps) {
   const dispatch = useDispatch()
   const { path, heading, block } = (pane.params ?? {}) as Params
   const open = (kind: string, params: Record<string, unknown>, title?: string) => void dispatch('pane.open', { thread: thread.id, kind, params, ...(title ? { title } : {}) }, { machine: machine.id })
+  // This profile's thread: the note, as the vault finds it. Another's: the file it is.
+  usePaneMention(!path ? undefined : ours(thread) ? { kind: MENTION, id: path, title: noteName(path) } : { kind: 'file', id: path })
 
   if (!path) return <PaneMessage>No note given.</PaneMessage>
   // Another profile's thread: a Markdown file there is a file, as the core's editor shows it.
@@ -75,3 +78,25 @@ export const noteTitle = (pane: { params?: unknown }) => noteName((pane.params a
 
 /** A note's name, from its path. */
 export const noteName = (path: string | undefined) => path?.split('/').at(-1)?.replace(/\.md$/i, '')
+
+/** `@note:`, in this profile's threads only: the vault's notes as typed; a sent one opens its note pane. */
+export function noteMentions(superego: UiApi) {
+  superego.composer.mention({
+    kind: MENTION, title: 'Notes', icon: TreeStructureIcon,
+    async search(query, { machine, thread }) {
+      if (!thread || !ours(thread) || !has(machine, 'ext:vault@^1.2')) return []
+      const found = await call<NoteEntry[]>(machine.id, FIND, { thread: thread.id, query, limit: 10 })
+      return found.map((n) => ({ id: n.path, label: n.title, detail: n.folder, order: n.at }))
+    },
+  })
+  superego.link({
+    match: (href, _kind, where) => href.startsWith(`${MENTION}:`) && ours(where.thread),
+    open(href, { machine, thread }) {
+      if (!machine || !thread) return 'Open it from its thread'
+      const path = decodeURIComponent(href.slice(MENTION.length + 1))
+      return superego.dispatch('pane.open', { thread: thread.id, kind: 'note', title: noteName(path), params: { path } }, { machine })
+        .then(() => undefined, (error: Error) => error.message)
+    },
+    target: (href) => noteName(decodeURIComponent(href.slice(MENTION.length + 1))) ?? href,
+  })
+}
