@@ -1,14 +1,14 @@
 // The vault, as the daemon sees it: notes, their [[links]] and backlinks. A thread's vault is its folder when that's an
 // Obsidian vault (it has `.obsidian/`), else the one set in Settings (`vault.path`), else its folder as it is. Gives the
-// UI two methods (vault.graph, vault.note) and a live list of the set vault's notes (vault.list), the agent two tools
-// (search_notes, backlinks) and a prompt section with the vault's own AGENTS.md. New threads that don't start in a
-// vault start in the set one.
+// UI three methods (vault.graph, vault.note, vault.notes) and a live list of the set vault's notes (vault.list), the agent two tools
+// (search_notes, backlinks) and a prompt section with the vault's own AGENTS.md, and says what a `@note:<path>` mention
+// names. New threads that don't start in a vault start in the set one.
 import { statSync, watch } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { defineDaemonExtension, defineExtension, defineTool, int, obj, opt, RpcError, section, str } from 'superego'
-import { about, LIST, SETTING, type Graph, type NoteInfo, type VaultList } from './shared.ts'
+import { about, FIND, LIST, MENTION, SETTING, type Graph, type NoteEntry, type NoteInfo, type VaultList } from './shared.ts'
 
 type Note = { path: string; title: string; folder: string; links: string[]; text: string; aliases: string[]; at: number }
 
@@ -235,6 +235,32 @@ export default defineDaemonExtension({
       const line = heading || block ? lineOf(note.text, { ...(heading ? { heading } : {}), ...(block ? { block } : {}) }) : undefined
       return { path: note.path, title: note.title, content: note.text, backlinks, ...(line ? { line } : {}), root }
     }, { params: obj({ thread: opt(str()), path: str(), heading: opt(str()), block: opt(str()) }) })
+
+    // The notes `@note:` offers as it's typed: every word in the title or path, title matches first, then the newest.
+    superego.method(FIND, async ({ thread, query, limit }): Promise<NoteEntry[]> => {
+      const notes = await notesOf(await rootOf(thread))
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+      const score = (n: Note) => {
+        const title = n.title.toLowerCase()
+        if (!words.every((w) => title.includes(w) || n.path.toLowerCase().includes(w))) return 0
+        return 1 + words.filter((w) => title.includes(w)).length + (words[0] && title.startsWith(words[0]) ? 1 : 0)
+      }
+      return notes.map((n) => ({ n, s: score(n) })).filter((h) => h.s > 0)
+        .sort((a, b) => b.s - a.s || b.n.at - a.n.at).slice(0, limit ?? 20)
+        .map(({ n: { path, title, folder, at } }) => ({ path, title, folder, at }))
+    }, { params: obj({ thread: opt(str()), query: str(), limit: opt(int({ minimum: 1, maximum: 100 })) }) })
+
+    // `@note:<path>` (or a [[target]]): the note the vault's rules find, where to read it, and how many link to it.
+    superego.mention(MENTION, async ({ id, thread }) => {
+      const root = vaultOf(thread.cwd)
+      const notes = await notesOf(root)
+      const resolve = resolver(notes)
+      const note = resolve(id)
+      if (!note) return undefined
+      const path = root === thread.cwd ? note.path : join(root, note.path)
+      const linked = backlinksOf(notes, resolve, note).length
+      return `${JSON.stringify(note.title)}, in the vault at ${root}${linked ? `, linked from ${linked} note${linked === 1 ? '' : 's'}` : ''}. Read it with the file tools (${JSON.stringify(path)}).`
+    }, { noun: 'note' })
 
     superego.agent(defineExtension({
       name: 'vault',

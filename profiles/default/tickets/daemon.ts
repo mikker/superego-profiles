@@ -1,14 +1,14 @@
 // tickets, daemon half: a folder's tk tickets (`.tickets`, from the thread's folder up to the repository root), read
 // straight from the files and kept in memory, watched so they're current. Each folder's counts are a live value scoped
 // by the folder; the pane reads lists and tickets with methods; the agent has read-only tools where there's a
-// `.tickets`. Writing stays tk's: an action here would run the `tk` CLI in the folder, and the watcher picks up its
+// `.tickets`, and is told what a `@ticket:<id>` mention names. Writing stays tk's: an action here would run the `tk` CLI in the folder, and the watcher picks up its
 // change like any other.
 import {
   defineAction, defineDaemonExtension, defineExtension, defineTool, int, lit, obj, opt, str, section, union, RpcError,
 } from 'superego'
 import { findTicketsDir, TicketIndex, watchDir } from './index.ts'
 import { formatRow, formatTicket, parseQuery, refOf, resolve, rowOf, search, type Filters } from './tickets.ts'
-import { about, NO_TICKETS, PANE, STATE, type FolderState, type ListResult, type ShowResult } from './shared.ts'
+import { about, MENTION, NO_TICKETS, PANE, STATE, type FolderState, type ListResult, type ShowResult } from './shared.ts'
 
 /** How long the folder has to be still before it's read again: tk writes a ticket in a few steps. */
 export const DEBOUNCE = 150
@@ -202,6 +202,13 @@ export default defineDaemonExtension({
       const { cwd } = await superego.threads.get(id)
       return (await look(cwd)) ? [part] : undefined
     })
+
+    // `@ticket:<id>`: which ticket of the thread's folder, how it stands, and how to read it.
+    superego.mention(MENTION, async ({ id, thread }) => {
+      const ticket = (await look(thread.cwd))?.index.byId.get(id)
+      if (!ticket) return undefined
+      return `${JSON.stringify(ticket.title)}, ${ticket.status.replace(/_/g, ' ')} ${ticket.type}, priority ${ticket.priority}. Read it with tickets_show (id: ${JSON.stringify(ticket.id)}).`
+    }, { noun: 'tk ticket' })
 
     // A thread starting in a folder looks: its window's pill is right without waiting for the window to ask.
     superego.thread({ started(thread) { void look(thread.cwd).catch(() => {}) } })

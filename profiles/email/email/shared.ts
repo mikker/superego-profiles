@@ -10,9 +10,13 @@ export const PROFILE = 'email'
 export const STATE = 'email.state'
 /** Sends waiting on the user's yes, per thread (`PendingSend[]`): a scoped value. */
 export const PENDING = 'email.pending'
+/** A message as a mention, `@email:<message id>` (its link, `email:<id>`, shows it): the agent's told which, and to read it. */
+export const MENTION = 'email'
+/** `email.find`, `{ query }`: up to 10 messages for `@email:` to offer, newest first; no query, the inbox's newest. */
+export const FIND = 'email.find'
 
 export const about = {
-  name: 'email', version: '0.2.0', api: '^5.8', title: 'Email',
+  name: 'email', version: '0.3.0', api: '^5.23', title: 'Email',
   description: 'Your Fastmail account over JMAP: a mail pane, and tools for the agent to read, triage and write email.',
   panes: {
     [PANE]: "the user's Fastmail: mailboxes, a mailbox's threads, one message rendered, and a composer. Params (all optional): { mailbox } a mailbox name or role (inbox, archive, drafts, sent, junk, trash), { message } a message id to show, { draft } a draft's id to open in the composer, { search } words to search for",

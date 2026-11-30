@@ -110,6 +110,19 @@ describe('the pane', () => {
     expect(pane.text()).toContain('Polish settings')
   })
 
+  it("puts the ticket shown in the composer from the pane's @", async () => {
+    const root = await project(TICKETS)
+    daemon = await testDaemon({ profile })
+    const thread = await daemon.thread(undefined, { cwd: root })
+    await daemon.dispatch('pane.open', { thread: thread.id, kind: PANE, params: { id: 't-4' } })
+    window = await mountUi({ window: true, machines: [daemon], profile: { ref: thread.profile!, extensions: [ui] }, select: { thread: thread.id } })
+    const button = () => document.querySelector<HTMLElement>('.panes__mention')
+    await window.until(() => button()?.getAttribute('aria-label') === 'Add Settings epic to message', "the pane's @")
+    await window.window!.click('.panes__mention')
+    const box = () => document.querySelector<HTMLTextAreaElement>('.composer textarea')!
+    await window.until(() => box().value === '@ticket:t-4 ', 'the mention put in')
+  })
+
   it('follows the folder as tickets are made and closed', async () => {
     const root = await project(TICKETS)
     const { window, thread } = await open(root)

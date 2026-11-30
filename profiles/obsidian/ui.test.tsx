@@ -85,3 +85,14 @@ it("claims [[wikilinks]] and shows notes only in its own threads (and spaces), t
   expect(pane.text()).not.toContain('Show in graph')
   expect(machine.calls.some((c) => c.method === 'vault.note')).toBe(false)
 })
+
+it("puts the note shown in the composer from the pane's @, as @note:", async () => {
+  const thread = testThread({ id: 't1', cwd: '/vault', profile: { scope: 'user', name: 'obsidian', dir: '/profiles/obsidian' }, panes: [{ id: 'p1', kind: 'note', params: { path: 'Projects/Alpha.md' } }] })
+  const machine = fakeMachine({ extensions: [{ name: 'vault', version: '1.2.0' }], threads: [thread], values: { 'vault.list': { root: '/vault', notes: NOTES } } })
+  window = await mountUi({ window: true, machines: [machine], profile: { extensions: [ui], global: true }, select: { thread: 't1' } })
+  const button = () => document.querySelector<HTMLElement>('.panes__mention')
+  await window.until(() => button()?.getAttribute('aria-label') === 'Add Alpha to message')
+  await window.window!.click('.panes__mention')
+  const box = () => document.querySelector<HTMLTextAreaElement>('.composer textarea')!
+  await window.until(() => box().value === '@note:Projects/Alpha.md ')
+})

@@ -6,7 +6,7 @@ import {
 } from 'superego/ui'
 import { about, PROFILE, SPACE, type NoteInfo } from '../shared.ts'
 import { GraphPane } from './graph.tsx'
-import { NotePane, noteTitle, ours, noteName } from './note.tsx'
+import { NotePane, noteMentions, noteTitle, ours, noteName } from './note.tsx'
 import { VaultSpace, type Shown } from './space.tsx'
 
 export default defineUiExtension({
@@ -20,6 +20,7 @@ export default defineUiExtension({
     superego.pane('graph', { title: 'Graph', component: GraphPane, menu: true })
     // Notes named in the thread ([[GitHub]], `Work/GitHub/GitHub.md`) open in the note pane.
     superego.pane('note', { title: noteTitle, component: NotePane, opens: (path) => /\.md$/i.test(path) })
+    noteMentions(superego)
 
     superego.space(SPACE, {
       title: (params) => noteName(typeof params.path === 'string' ? params.path : undefined) ?? 'Vault',

@@ -1,14 +1,15 @@
 // tickets, UI half: the folder's tk tickets as a pane (a list to filter and search, and the ticket picked, rendered;
 // side by side when the pane is wide, one at a time when it's narrow), and a quiet count of open tickets in the
-// thread's header that opens it.
+// thread's header that opens it. `@ticket:` offers the folder's tickets, and the pane's @ puts the ticket shown in the
+// message.
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   ArrowLeftIcon, call, defineUiExtension, FileTextIcon, has, ListIcon, List, ListItem, Markdown, MagnifyingGlassIcon, PaneMessage,
-  TextField, useDispatch, useMethod, useValue,
+  TextField, useDispatch, useMethod, usePaneMention, useValue,
   type MachineEntry, type PaneProps, type ThreadInfo, type ViewProps,
 } from 'superego/ui'
 import {
-  about, PANE, STATE, STATUS_FILTERS,
+  about, MENTION, PANE, STATE, STATUS_FILTERS,
   type FolderState, type ListResult, type ShowResult, type StatusFilter, type TicketRef, type TicketRow,
 } from './shared.ts'
 
@@ -121,6 +122,8 @@ function TicketsPane({ machine, thread, pane }: PaneProps) {
   const ready = ok && Boolean(state?.dir)
   const listed = useMethod<ListResult>(machine.id, 'tickets.list', { folder, status, query, limit }, { enabled: ready, refresh: state?.version })
   const shown = useMethod<ShowResult>(machine.id, 'tickets.show', { folder, id: selected ?? '' }, { enabled: ready && Boolean(selected), refresh: state?.version })
+  const showing = selected ? shown.data?.ticket.id === selected || shown.data?.ticket.id.includes(selected) ? shown.data : undefined : undefined
+  usePaneMention(showing ? { kind: MENTION, id: showing.ticket.id, title: showing.ticket.title } : undefined)
 
   if (!has(machine, 'ext:tickets')) return <PaneMessage>Tickets aren't set up on {machine.label}.</PaneMessage>
   if (machine.state !== 'connected') return <PaneMessage>{machine.label} is offline.</PaneMessage>
@@ -172,7 +175,7 @@ function TicketsPane({ machine, thread, pane }: PaneProps) {
       </section>
       <section className="tickets__detail" aria-label="Ticket">
         {selected
-          ? <Detail result={shown.data?.ticket.id === selected || shown.data?.ticket.id.includes(selected) ? shown.data : undefined}
+          ? <Detail result={showing}
               error={shown.error} machine={machine} thread={thread} dir={state.dir} onPick={pick} onBack={() => setSelected(undefined)} />
           : <PaneMessage>Pick a ticket.</PaneMessage>}
       </section>
@@ -353,5 +356,31 @@ export default defineUiExtension({
     superego.pane(PANE, { title: 'Tickets', icon: ListIcon, component: TicketsPane, menu: true })
     superego.view('tickets.pill', { title: 'Open tickets', icon: ListIcon, context: 'thread', fits: ['header'], default: 'header', component: Pill, menuItem: MenuItem })
     superego.style(STYLES)
+    // `@ticket:` offers the folder's tickets, open ones first; a sent one shows its ticket.
+    superego.composer.mention({
+      kind: MENTION, title: 'Tickets', icon: ListIcon,
+      async list({ machine, cwd }, { signal }) {
+        if (!usable(machine)) return []
+        const listed = await call<ListResult>(machine.id, 'tickets.list', { folder: cwd, status: 'all', limit: 300 }).catch((error: Error) => {
+          // A folder without tickets has none to offer.
+          if (/No \.tickets folder/.test(error.message)) return undefined
+          throw error
+        })
+        if (signal.aborted || !listed) return []
+        return listed.rows.map((row) => ({
+          id: row.id, label: row.title, detail: row.id, keywords: [row.type, ...row.tags].join(' '),
+          order: (row.status === 'closed' ? 0 : 1e15) + (row.status === 'in_progress' ? 1e14 : 0) - row.priority * 1e13 + row.mtime,
+        }))
+      },
+    })
+    superego.link({
+      match: `${MENTION}:`,
+      open(href, { machine, thread }) {
+        if (!machine || !thread) return 'Open it from its thread'
+        return superego.dispatch('tickets.open', { thread: thread.id, id: decodeURIComponent(href.slice(MENTION.length + 1)) }, { machine })
+          .then(() => undefined, (error: Error) => error.message)
+      },
+      target: (href) => `Ticket ${decodeURIComponent(href.slice(MENTION.length + 1))}`,
+    })
   },
 })
