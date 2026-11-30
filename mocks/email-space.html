@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mock: Email as a space</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ffffff, #1d1d1f);
+    --chrome: light-dark(#f2f2f4, #262628);
+    --raised: light-dark(#ffffff, #2c2c2e);
+    --line: light-dark(rgb(0 0 0 / .08), rgb(255 255 255 / .09));
+    --border: light-dark(#d1d1d6, #444446);
+    --text: light-dark(#1d1d1f, #f5f5f7);
+    --muted: light-dark(rgb(0 0 0 / .55), rgb(255 255 255 / .55));
+    --faint: light-dark(rgb(0 0 0 / .36), rgb(255 255 255 / .32));
+    --fill: light-dark(rgb(0 0 0 / .05), rgb(255 255 255 / .07));
+    --hover: light-dark(rgb(0 0 0 / .04), rgb(255 255 255 / .06));
+    --accent: #007aff;
+    --accent-soft: light-dark(rgb(0 122 255 / .12), rgb(10 132 255 / .22));
+    --green: #34c759; --orange: #ff9f0a;
+    --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 var(--font); color: var(--text); background: light-dark(#dcdce2, #0e0e10); }
+  button { font: inherit; color: inherit; }
+
+  /* The controls for the mock itself, outside the window */
+  .mockbar { display: flex; gap: 14px; align-items: center; justify-content: center; padding: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .seg { display: inline-flex; background: var(--fill); border-radius: 8px; padding: 2px; }
+  .seg button { border: 0; background: none; padding: 4px 10px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+  .seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 .5px var(--border), 0 1px 2px rgb(0 0 0 / .08); }
+  .note { max-width: 1180px; margin: 0 auto 10px; text-align: center; color: var(--muted); font-size: 12px; min-height: 1.4em; }
+
+  /* The window */
+  .win { width: min(1240px, calc(100vw - 32px)); height: 760px; margin: 0 auto 28px; border-radius: 12px; overflow: hidden;
+         background: var(--chrome); box-shadow: 0 0 0 .5px var(--border), 0 20px 50px rgb(0 0 0 / .18); display: flex; position: relative; }
+  .lights { position: absolute; top: 14px; left: 14px; display: flex; gap: 8px; z-index: 3; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
+
+  /* Rail */
+  .rail { width: 56px; flex: none; padding: 46px 0 12px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .rail .grow { flex: 1; }
+  .rb { position: relative; width: 36px; height: 36px; border-radius: 9px; border: 0; background: none; display: grid; place-items: center; color: var(--muted); cursor: pointer; }
+  .rb:hover { background: var(--hover); }
+  .rb.on { background: var(--raised); color: var(--text); box-shadow: 0 0 0 .5px var(--border), 0 1px 2px rgb(0 0 0 / .06); }
+  .rb svg { width: 19px; height: 19px; }
+  .rb .badge { position: absolute; top: 2px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 600; display: grid; place-items: center; box-shadow: 0 0 0 2px var(--chrome); }
+  .rb .dot { position: absolute; bottom: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 2px var(--chrome); }
+  .rb[data-tip]:hover::after { content: attr(data-tip); position: absolute; left: 44px; white-space: nowrap; background: var(--text); color: var(--bg); padding: 3px 7px; border-radius: 5px; font-size: 11px; z-index: 5; }
+
+  /* Sidebar (the section's) */
+  .side { width: 232px; flex: none; margin: 8px 0 8px; padding: 34px 8px 10px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+  .alone .side { display: none; }
+  .compose { display: flex; align-items: center; gap: 6px; justify-content: center; height: 30px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; font-weight: 500; margin: 0 2px 10px; cursor: pointer; }
+  .compose kbd { font: 10.5px var(--mono); opacity: .75; }
+  .group { font-size: 11px; font-weight: 600; color: var(--faint); padding: 12px 10px 4px; display: flex; justify-content: space-between; }
+  .row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 7px; color: var(--text); cursor: pointer; }
+  .row:hover { background: var(--hover); }
+  .row.on { background: var(--accent-soft); }
+  .row svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
+  .row.on svg { color: var(--accent); }
+  .row .n { margin-left: auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row.on .n { color: var(--accent); font-weight: 600; }
+  .row kbd { margin-left: auto; font: 10.5px var(--mono); color: var(--faint); }
+  .row .n + kbd { margin-left: 6px; }
+  .trow { display: flex; gap: 8px; padding: 6px 10px; border-radius: 7px; cursor: pointer; }
+  .trow:hover { background: var(--hover); }
+  .trow.on { background: var(--fill); }
+  .trow .st { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex: none; background: var(--faint); }
+  .trow .st.work { background: var(--accent); animation: pulse 1.6s infinite; }
+  .trow .st.done { background: var(--green); }
+  .trow b { font-weight: 500; display: block; }
+  .trow small { color: var(--muted); font-size: 11.5px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 170px; }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* Main area: the space */
+  .main { flex: 1; min-width: 0; margin: 8px 8px 8px 0; border-radius: 10px; background: var(--bg); box-shadow: 0 0 0 .5px var(--line), 0 1px 3px rgb(0 0 0 / .05); display: flex; flex-direction: column; overflow: hidden; }
+  .alone .main { margin-left: 0; }
+  .titlebar { height: 42px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); }
+  .titlebar .t { font-weight: 600; }
+  .titlebar .sub { color: var(--muted); }
+  .titlebar .sp { flex: 1; }
+  .tb { height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .tb:hover { background: var(--hover); color: var(--text); }
+  .tb[aria-pressed="true"] { background: var(--fill); color: var(--text); }
+  .tb svg { width: 15px; height: 15px; }
+  .body { flex: 1; display: flex; min-height: 0; }
+
+  /* In "alone": the mailboxes come back as a slim column inside the space */
+  .boxes { display: none; width: 176px; flex: none; border-right: 1px solid var(--line); padding: 10px 6px; }
+  .alone .boxes { display: block; }
+
+  .list { width: 330px; flex: none; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .search { margin: 10px; height: 28px; border-radius: 7px; background: var(--fill); display: flex; align-items: center; gap: 6px; padding: 0 9px; color: var(--faint); }
+  .search svg { width: 14px; height: 14px; }
+  .search kbd { margin-left: auto; font: 10.5px var(--mono); }
+  .mails { overflow: auto; flex: 1; }
+  .mail { padding: 9px 14px 10px 24px; border-bottom: 1px solid var(--line); position: relative; cursor: pointer; }
+  .mail:hover { background: var(--hover); }
+  .mail.on { background: var(--accent-soft); }
+  .mail.unread::before { content: ""; position: absolute; left: 10px; top: 15px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .mail .top { display: flex; gap: 8px; }
+  .mail .from { font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mail:not(.unread) .from { font-weight: 500; }
+  .mail .at { color: var(--muted); font-size: 11.5px; flex: none; }
+  .mail .subj { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mail .prev { color: var(--muted); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .chip { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 4px; background: var(--fill); color: var(--muted); margin-right: 4px; }
+  .chip.agent { background: var(--accent-soft); color: var(--accent); }
+
+  .read { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .tools { height: 40px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 10px; border-bottom: 1px solid var(--line); }
+  .tools .sp { flex: 1; }
+  .tools kbd { font: 10px var(--mono); color: var(--faint); }
+  .msg { padding: 20px 28px; overflow: auto; flex: 1; }
+  .msg h1 { font-size: 19px; margin: 0 0 12px; font-weight: 600; letter-spacing: -.01em; }
+  .who { display: flex; gap: 10px; align-items: center; margin-bottom: 18px; }
+  .av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: #d50c2d; color: #fff; font-weight: 700; font-size: 13px; }
+  .who small { color: var(--muted); display: block; }
+  .msg p { margin: 0 0 12px; max-width: 62ch; line-height: 1.55; }
+  .msg pre { font: 12px/1.5 var(--mono); background: var(--fill); padding: 10px 12px; border-radius: 8px; max-width: 62ch; overflow: auto; }
+  .agentnote { display: flex; gap: 10px; align-items: flex-start; max-width: 62ch; margin: 0 0 18px; padding: 10px 12px; border-radius: 9px; background: var(--accent-soft); font-size: 12.5px; }
+  .agentnote svg { width: 16px; height: 16px; color: var(--accent); flex: none; margin-top: 1px; }
+  .agentnote b { font-weight: 600; }
+
+  /* The space's thread, docked */
+  .dock { width: 340px; flex: none; border-left: 1px solid var(--line); display: flex; flex-direction: column; background: var(--bg); }
+  .nodock .dock { display: none; }
+  .dockbar { height: 40px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--line); }
+  .dockbar b { font-weight: 600; flex: 1; }
+  .dockbar .st { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+  .convo { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .you { align-self: flex-end; max-width: 85%; background: var(--fill); padding: 7px 11px; border-radius: 14px; }
+  .it { max-width: 100%; line-height: 1.5; }
+  .it ul { margin: 4px 0; padding-left: 18px; }
+  .task { display: flex; gap: 7px; align-items: center; color: var(--muted); font-size: 12px; }
+  .task svg { width: 13px; height: 13px; color: var(--green); }
+  .card { border-radius: 10px; box-shadow: 0 0 0 .5px var(--border), 0 1px 3px rgb(0 0 0 / .06); padding: 10px 12px; background: var(--raised); }
+  .card .h { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  .card .actions { display: flex; gap: 6px; margin-top: 8px; }
+  .btn { height: 26px; padding: 0 10px; border-radius: 6px; border: 0; background: var(--fill); cursor: pointer; font-size: 12px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .composer { margin: 10px; border-radius: 12px; box-shadow: 0 0 0 .5px var(--border); padding: 10px 12px; color: var(--faint); display: flex; justify-content: space-between; align-items: center; background: var(--raised); }
+  .composer kbd { font: 10.5px var(--mono); }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <span>Layout</span>
+  <div class="seg" id="layout">
+    <button aria-pressed="true" data-v="section">Its own section</button>
+    <button aria-pressed="false" data-v="alone">Rail button, space alone</button>
+  </div>
+  <span>Thread</span>
+  <div class="seg" id="dockseg">
+    <button aria-pressed="true" data-v="dock">Docked</button>
+    <button aria-pressed="false" data-v="nodock">Hidden</button>
+  </div>
+</div>
+<div class="note" id="note"></div>
+
+<div class="win" id="win">
+  <div class="lights"><i></i><i></i><i></i></div>
+
+  <!-- Rail -->
+  <nav class="rail">
+    <button class="rb" data-tip="Threads ⌘1">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M216 80h-32V48a16 16 0 0 0-16-16H40a16 16 0 0 0-16 16v128a8 8 0 0 0 13 6.22L72 154v30a16 16 0 0 0 16 16h93.59L219 230.22a8 8 0 0 0 5 1.78 8 8 0 0 0 8-8V96a16 16 0 0 0-16-16ZM66.55 137.78 40 159.25V48h128v88H71.58a8 8 0 0 0-5.03 1.78ZM216 207.25l-26.55-21.47a8 8 0 0 0-5-1.78H88v-32h80a16 16 0 0 0 16-16V96h32Z"/></svg>
+      <span class="dot"></span>
+    </button>
+    <button class="rb" data-tip="Vault ⌘2">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M160 112h48a16 16 0 0 0 16-16V48a16 16 0 0 0-16-16h-48a16 16 0 0 0-16 16v16h-16a24 24 0 0 0-24 24v32H72v-8a16 16 0 0 0-16-16H32a16 16 0 0 0-16 16v32a16 16 0 0 0 16 16h24a16 16 0 0 0 16-16v-8h32v32a24 24 0 0 0 24 24h16v16a16 16 0 0 0 16 16h48a16 16 0 0 0 16-16v-48a16 16 0 0 0-16-16h-48a16 16 0 0 0-16 16v16h-16a8 8 0 0 1-8-8V88a8 8 0 0 1 8-8h16v16a16 16 0 0 0 16 16ZM56 144H32v-32h24Zm104 16h48v48h-48Zm0-112h48v48h-48Z"/></svg>
+    </button>
+    <button class="rb on" data-tip="Email ⌘3">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M224 48H32a8 8 0 0 0-8 8v136a16 16 0 0 0 16 16h176a16 16 0 0 0 16-16V56a8 8 0 0 0-8-8Zm-20.57 16L128 133.15 52.57 64ZM216 192H40V74.19l82.59 75.71a8 8 0 0 0 10.82 0L216 74.19Z"/></svg>
+      <span class="badge">4</span>
+    </button>
+    <div class="grow"></div>
+    <button class="rb" data-tip="Ask Ego">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24Zm0 192a88 88 0 1 1 88-88 88.1 88.1 0 0 1-88 88Z"/></svg>
+    </button>
+    <button class="rb" data-tip="Settings">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M128 80a48 48 0 1 0 48 48 48.05 48.05 0 0 0-48-48Zm0 80a32 32 0 1 1 32-32 32 32 0 0 1-32 32Zm88-29.84q.06-2.16 0-4.32l14.92-18.64a8 8 0 0 0 1.48-7.06 107.6 107.6 0 0 0-10.88-26.25 8 8 0 0 0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186 40.54a8 8 0 0 0-3.94-6 107.29 107.29 0 0 0-26.25-10.86 8 8 0 0 0-7.06 1.48L130.16 40q-2.16-.06-4.32 0L107.2 25.11a8 8 0 0 0-7.06-1.48 107.6 107.6 0 0 0-26.25 10.88 8 8 0 0 0-3.93 6l-2.64 23.76q-1.56 1.49-3 3L40.54 70a8 8 0 0 0-6 3.94 107.71 107.71 0 0 0-10.87 26.25 8 8 0 0 0 1.49 7.06L40 125.84q-.06 2.16 0 4.32l-14.92 18.64a8 8 0 0 0-1.48 7.06 107.6 107.6 0 0 0 10.88 26.25 8 8 0 0 0 6 3.93l23.72 2.64q1.49 1.56 3 3L70 215.46a8 8 0 0 0 3.94 6 107.71 107.71 0 0 0 26.25 10.87 8 8 0 0 0 7.06-1.49L125.84 216q2.16.06 4.32 0l18.64 14.92a8 8 0 0 0 7.06 1.48 107.21 107.21 0 0 0 26.25-10.88 8 8 0 0 0 3.93-6l2.64-23.72q1.56-1.48 3-3l23.78-2.8a8 8 0 0 0 6-3.94 107.71 107.71 0 0 0 10.87-26.25 8 8 0 0 0-1.49-7.06Z"/></svg>
+    </button>
+  </nav>
+
+  <!-- The Email section's sidebar -->
+  <aside class="side">
+    <button class="compose">
+      <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor"><path d="m227.31 73.37-44.68-44.69a16 16 0 0 0-22.63 0L36.69 152A15.86 15.86 0 0 0 32 163.31V208a16 16 0 0 0 16 16h44.69a15.86 15.86 0 0 0 11.31-4.69L227.31 96a16 16 0 0 0 0-22.63ZM92.69 208H48v-44.69l88-88L180.69 120ZM192 108.68 147.31 64l24-24L216 84.68Z"/></svg>
+      New message <kbd>c</kbd>
+    </button>
+
+    <div class="group">Mailboxes</div>
+    <div class="row on" data-box="inbox">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M208 32H48a16 16 0 0 0-16 16v160a16 16 0 0 0 16 16h160a16 16 0 0 0 16-16V48a16 16 0 0 0-16-16Zm0 16v104h-28.69a15.86 15.86 0 0 0-11.31 4.69L148.69 176h-41.38L88 156.69A15.86 15.86 0 0 0 76.69 152H48V48Zm0 160H48v-40h28.69L96 187.31a15.86 15.86 0 0 0 11.31 4.69h41.38a15.86 15.86 0 0 0 11.31-4.69L179.31 168H208v40Z"/></svg>
+      Inbox <span class="n">4</span><kbd>1</kbd>
+    </div>
+    <div class="row">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M224 48H32a16 16 0 0 0-16 16v24a16 16 0 0 0 16 16v88a16 16 0 0 0 16 16h160a16 16 0 0 0 16-16v-88a16 16 0 0 0 16-16V64a16 16 0 0 0-16-16Zm-16 144H48v-88h160Zm16-104H32V64h192v24ZM96 136a8 8 0 0 1 8-8h48a8 8 0 0 1 0 16h-48a8 8 0 0 1-8-8Z"/></svg>
+      Archive <kbd>2</kbd>
+    </div>
+    <div class="row">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M88 112a8 8 0 0 1 8-8h80a8 8 0 0 1 0 16H96a8 8 0 0 1-8-8Zm8 40h80a8 8 0 0 0 0-16H96a8 8 0 0 0 0 16Zm136-88v120a24 24 0 0 1-24 24H32a24 24 0 0 1-24-24V88a8 8 0 0 1 16 0v96a8 8 0 0 0 16 0V64a16 16 0 0 1 16-16h160a16 16 0 0 1 16 16Zm-16 0H56v120a23.84 23.84 0 0 1-1.37 8H208a8 8 0 0 0 8-8Z"/></svg>
+      Newsletters <span class="n">12</span><kbd>3</kbd>
+    </div>
+    <div class="row">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M72 104a8 8 0 0 1 8-8h96a8 8 0 0 1 0 16H80a8 8 0 0 1-8-8Zm8 40h96a8 8 0 0 0 0-16H80a8 8 0 0 0 0 16Zm152-96v160a8 8 0 0 1-11.58 7.16L192 200.94l-28.42 14.22a8 8 0 0 1-7.16 0L128 200.94l-28.42 14.22a8 8 0 0 1-7.16 0L64 200.94l-28.42 14.22A8 8 0 0 1 24 208V48a16 16 0 0 1 16-16h176a16 16 0 0 1 16 16Zm-16 0H40v147.06l20.42-10.22a8 8 0 0 1 7.16 0L96 199.06l28.42-14.22a8 8 0 0 1 7.16 0L160 199.06l28.42-14.22a8 8 0 0 1 7.16 0L216 195.06Z"/></svg>
+      Receipts <kbd>4</kbd>
+    </div>
+    <div class="row">
+      <svg viewBox="0 0 256 256" fill="currentColor"><path d="M227.32 28.68a16 16 0 0 0-15.66-4.08h-.15L19.57 82.84a16 16 0 0 0-2.49 29.8L102 154l41.3 84.87a15.86 15.86 0 0 0 14.44 9.13q.69 0 1.38-.06a15.88 15.88 0 0 0 14-11.51l58.2-191.94v-.15a16 16 0 0 0-4-15.66ZM157.83 232l-.05.14-40.06-82.3 48-48a8 8 0 0 0-11.31-11.31l-48 48-82.33-40.06h.14L216 40Z"/></svg>
+      Sent <kbd>5</kbd>
+    </div>
+
+    <div class="group">Threads <span>＋</span></div>
+    <div class="trow on">
+      <span class="st done"></span>
+      <div><b>Email</b><small>Install finished, host key reported</small></div>
+    </div>
+    <div class="trow">
+      <span class="st work"></span>
+      <div><b>Weekly newsletter sweep</b><small>Filing 12 newsletters…</small></div>
+    </div>
+    <div class="trow">
+      <span class="st"></span>
+      <div><b>Reply to Mia about Friday</b><small>Draft waiting for you</small></div>
+    </div>
+  </aside>
+
+  <!-- Main area: the Email space -->
+  <section class="main">
+    <div class="titlebar">
+      <span class="t">Inbox</span><span class="sub">· 4 unread</span>
+      <span class="sp"></span>
+      <button class="tb" title="Refresh ⌃R"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M240 56v48a8 8 0 0 1-8 8h-48a8 8 0 0 1 0-16h27.4l-26.59-24.36-.25-.24a80 80 0 1 0-1.67 114.78 8 8 0 0 1 11 11.63A95.44 95.44 0 0 1 128 224h-1.32a96 96 0 1 1 69.07-164L224 85.8V56a8 8 0 1 1 16 0Z"/></svg></button>
+      <button class="tb" id="docktoggle" aria-pressed="true" title="Show the thread ⌘J"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M216 40H40a16 16 0 0 0-16 16v144a16 16 0 0 0 16 16h176a16 16 0 0 0 16-16V56a16 16 0 0 0-16-16Zm0 160h-56V56h56v144Z"/></svg>Email</button>
+    </div>
+
+    <div class="body">
+      <!-- Only in "alone": the mailboxes inside the space -->
+      <div class="boxes">
+        <div class="row on">Inbox <span class="n">4</span></div>
+        <div class="row">Archive</div>
+        <div class="row">Newsletters <span class="n">12</span></div>
+        <div class="row">Receipts</div>
+        <div class="row">Sent</div>
+      </div>
+
+      <div class="list">
+        <div class="search">
+          <svg viewBox="0 0 256 256" fill="currentColor"><path d="m229.66 218.34-50.07-50.06a88.11 88.11 0 1 0-11.31 11.31l50.06 50.07a8 8 0 0 0 11.32-11.32ZM40 112a72 72 0 1 1 72 72 72.08 72.08 0 0 1-72-72Z"/></svg>
+          Search mail <kbd>/</kbd>
+        </div>
+        <div class="mails">
+          <div class="mail unread on">
+            <div class="top"><span class="from">Hetzner Online GmbH</span><span class="at">01:08</span></div>
+            <div class="subj">Linux installation finished</div>
+            <div class="prev"><span class="chip agent">read by Email</span>The Linux installation for your server Server Auction #3120771 is complete. You can now access the server via SSH2…</div>
+          </div>
+          <div class="mail unread">
+            <div class="top"><span class="from">Hetzner Support</span><span class="at">01:00</span></div>
+            <div class="subj">Re: [Ticket#2026112603041781] Server - Disk Failure</div>
+            <div class="prev"><span class="chip">3</span>yes, it will be installed with raid 1 by default. You can activate the rescue system from your robot page…</div>
+          </div>
+          <div class="mail unread">
+            <div class="top"><span class="from">Mia Sørensen</span><span class="at">Thu</span></div>
+            <div class="subj">Lunch on Friday?</div>
+            <div class="prev"><span class="chip agent">draft ready</span>Are we still on for Friday? I found a new place near the harbour that does…</div>
+          </div>
+          <div class="mail unread">
+            <div class="top"><span class="from">Linear</span><span class="at">Thu</span></div>
+            <div class="subj">Your weekly summary</div>
+            <div class="prev">14 issues closed, 3 opened. Top contributor this week…</div>
+          </div>
+          <div class="mail">
+            <div class="top"><span class="from">noreply@hetzner.com</span><span class="at">Thu</span></div>
+            <div class="subj">Automatic hardware reset for your server</div>
+            <div class="prev">Your assigned automatic hardware reset for your server Server Auction #3120771 has just been initiated.</div>
+          </div>
+          <div class="mail">
+            <div class="top"><span class="from">GitHub</span><span class="at">Wed</span></div>
+            <div class="subj">[githubnext/superego] Keys in pane iframes reach window shortcuts</div>
+            <div class="prev">mikker opened an issue: when focus is in an email message, ⌃D scrolls the thread instead…</div>
+          </div>
+          <div class="mail">
+            <div class="top"><span class="from">Stripe</span><span class="at">Wed</span></div>
+            <div class="subj">Your receipt from Brainbow ApS</div>
+            <div class="prev">Receipt #2314-1182 · €128.17 paid on November 26, 2026</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="read">
+        <div class="tools">
+          <button class="tb" title="Archive (a)">Archive <kbd>a</kbd></button>
+          <button class="tb" title="Reply (r)">Reply <kbd>r</kbd></button>
+          <button class="tb" title="Ignore (i)">Ignore <kbd>i</kbd></button>
+          <button class="tb" title="Junk (s)">Junk <kbd>s</kbd></button>
+          <span class="sp"></span>
+          <button class="tb" title="Reader (R)">Reader <kbd>⇧R</kbd></button>
+        </div>
+        <div class="msg">
+          <h1>Linux installation finished</h1>
+          <div class="who">
+            <span class="av">H</span>
+            <div><b>Hetzner Online GmbH</b><small>support@hetzner.com · to mikkel@brnbw.com · Fri 27 Nov, 01:08</small></div>
+          </div>
+          <div class="agentnote">
+            <svg viewBox="0 0 256 256" fill="currentColor"><path d="M128 24a104 104 0 1 0 104 104A104.11 104.11 0 0 0 128 24Zm0 192a88 88 0 1 1 88-88 88.1 88.1 0 0 1-88 88Zm16-40a8 8 0 0 1-8 8 16 16 0 0 1-16-16v-40a8 8 0 0 1 0-16 16 16 0 0 1 16 16v40a8 8 0 0 1 8 8Zm-32-92a12 12 0 1 1 12 12 12 12 0 0 1-12-12Z"/></svg>
+            <div><b>Email</b> reported this to <u>Run a full, weekly security check</u>: install complete, ED25519 host key from the install mail. OS name and RAID aren't stated, so check on the host.</div>
+          </div>
+          <p>Dear Mr. Hellqvist,</p>
+          <p>The Linux installation for your server Server Auction #3120771 (95.217.43.209, 2a01:4f9:2a:304f::/64) is complete. You can now access the server via SSH2 using the following details:</p>
+<pre>IPv4 Address:  95.217.43.209
+IPv6 Address:  2a01:4f9:2a:304f::2
+Username:      root
+Host key:      odY1uOuJla7UabIMxMlIoyt44f2VnuSyc2/Yo/2MwEs (ED25519 256)</pre>
+          <p>Kind regards<br>Your Hetzner Online Team</p>
+        </div>
+      </div>
+
+      <!-- The space's thread, docked beside it -->
+      <aside class="dock">
+        <div class="dockbar">
+          <span class="st"></span><b>Email</b>
+          <button class="tb" title="Open as the thread">↗</button>
+          <button class="tb" title="Undock">✕</button>
+        </div>
+        <div class="convo">
+          <div class="you">Read the install mail for #3120771 and tell the lead</div>
+          <div class="task"><svg viewBox="0 0 256 256" fill="currentColor"><path d="m229.66 77.66-128 128a8 8 0 0 1-11.32 0l-56-56a11.32 11.32 0 0 1 11.32-11.32L96 188.69 218.34 66.34a8 8 0 0 1 11.32 11.32Z"/></svg>Reading Hetzner's Ubuntu install email</div>
+          <div class="it">The install finished at 00:08:48 UTC. The mail doesn't name the OS or mention RAID, so check both on the server.
+            <ul><li>ED25519 host key for the installed system: <code>odY1…MwEs</code></li><li>From Hetzner's install mail, not a console read</li></ul>
+          </div>
+          <div class="card">
+            <div class="h">Draft · Re: Lunch on Friday?</div>
+            <div>Friday works. The harbour place sounds great, 12:30?</div>
+            <div class="actions"><button class="btn primary">Send</button><button class="btn">Edit</button><button class="btn">Discard</button></div>
+          </div>
+        </div>
+        <div class="composer">Ask about this mail… <kbd>⌘L</kbd></div>
+      </aside>
+    </div>
+  </section>
+</div>
+
+<script>
+  const win = document.getElementById('win')
+  const note = document.getElementById('note')
+  const notes = {
+    section: 'Email is a rail section: the sidebar holds the mailboxes and the threads started from Email; the main area is the space (list + message), its thread docked beside it.',
+    alone: 'Email is just a rail button: the space shows alone with no sidebar, so the mailboxes move into a slim column inside the space.',
+  }
+  const pick = (seg, fn) => seg.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return
+    for (const x of seg.children) x.setAttribute('aria-pressed', String(x === b))
+    fn(b.dataset.v)
+  })
+  const setLayout = (v) => { win.classList.toggle('alone', v === 'alone'); note.textContent = notes[v] }
+  const setDock = (on) => {
+    win.classList.toggle('nodock', !on)
+    document.getElementById('docktoggle').setAttribute('aria-pressed', String(on))
+    for (const x of document.getElementById('dockseg').children) x.setAttribute('aria-pressed', String((x.dataset.v === 'dock') === on))
+  }
+  pick(document.getElementById('layout'), setLayout)
+  pick(document.getElementById('dockseg'), (v) => setDock(v === 'dock'))
+  document.getElementById('docktoggle').addEventListener('click', () => setDock(win.classList.contains('nodock')))
+  setLayout('section')
+</script>
+</body>
+</html>
