@@ -2,7 +2,7 @@
 // named `run`): Processes runs it, shows it and keeps it through restarts; run only says what it is.
 
 export const about = {
-  name: 'run', version: '2.0.0', api: '^5.18', title: 'Run',
+  name: 'run', version: '2.0.0', api: '^5.37', title: 'Run',
   description: "Each folder's dev command, from its .superego/run.json, run by Processes (⌃R starts or restarts it).",
 }
 

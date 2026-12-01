@@ -59,7 +59,7 @@ export default defineDaemonExtension({
       }
       const spec = {
         owner: owner(folder), name: NAME, command: config.command, cwd: config.dir, grace: config.grace, env: config.env,
-        notify: 'failure', restart: 'never', keep: true, ...(config.ready ? { ready: config.ready } : {}),
+        notify: 'failure', restart: 'never', keep: true, restartAction: 'run.restart', ...(config.ready ? { ready: config.ready } : {}),
       }
       const text = JSON.stringify(spec)
       if (defined.get(folder) !== text) {
@@ -75,8 +75,10 @@ export default defineDaemonExtension({
     /** Put it in step; a broken config said in the thread working there (`thread`, else the last active in the folder). */
     const resync = (folder: string, thread?: string) => void (looked.add(folder), sync(folder)).then(
       () => { broken.delete(folder) },
-      async (error: Error) => {
+      async (error: Error & { kind?: string }) => {
         console.error(`run: ${folder}: ${error.message}`)
+        // Processes switched off: not the config's fault, and ⌃R says so when pressed.
+        if (error.kind === 'unavailable') return
         if (broken.get(folder) === error.message) return
         broken.set(folder, error.message)
         const to = thread ?? (await superego.threads.list()).filter((t) => t.cwd === folder && !t.archived).sort((a, b) => b.activeAt - a.activeAt)[0]?.id
@@ -131,7 +133,7 @@ export default defineDaemonExtension({
     }
     /** The folder's definition, put now (its config read again): refused, saying how to add one, when there's none. */
     async function ensure(folder: string) {
-      const config = await sync(folder).catch((error: Error) => { throw new RpcError('invalid', error.message) })
+      const config = await sync(folder).catch((error: Error & { kind?: string }) => { throw error.kind === 'unavailable' ? error : new RpcError('invalid', error.message) })
       if (!config) throw new RpcError('not_found', howToAdd(folder), { hint: 'Add .superego/run.json, then restart.' })
     }
 
