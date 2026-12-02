@@ -1,42 +1,33 @@
-// studio, tested as it runs: the words a send says on their own, then a real daemon with this profile, a stand-in
-// browser (STUDIO_CHROME: a script that writes a fixed PNG where it's asked to) and a page served here, the agent
-// building the canvas, the pane's marks sent to the thread with a picture, and the agent answering them.
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+// studio, tested as it runs: the words a send says on their own, then a real daemon with this profile and an app
+// that takes stills of pages (testDaemon's `pages`, answering with a fixed PNG), the agent building the canvas, the
+// pane's marks sent to the thread with a picture and the payload, and the agent answering them.
+import { readFile } from 'node:fs/promises'
+import { afterEach, describe, expect, it } from 'vitest'
 import { callTool, callTools, say, testDaemon, type TestDaemon } from 'superego/testing'
 import { describeCanvas } from './daemon.ts'
 import { CANVAS, EMPTY, describeMark, outbox, payloadBlock, type Canvas, type Mark } from './shared.ts'
 
 const profile = new URL('..', import.meta.url).pathname
-const fixture = new URL('./test/page.png', import.meta.url).pathname
+const PNG = (await readFile(new URL('./test/page.png', import.meta.url))).toString('base64')
+const base = 'http://localhost:5173'
 
 let daemon: TestDaemon | undefined
-let server: Server
-let base = ''
-let scratch = ''
-const saved = process.env.STUDIO_CHROME
-
-beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'studio-test-'))
-  // A browser that "captures" by copying the fixture to --screenshot=…, and records what it was asked.
-  const fake = join(scratch, 'chrome')
-  await writeFile(fake, `#!/bin/sh\nfor a; do case "$a" in --screenshot=*) cp "${fixture}" "\${a#--screenshot=}";; esac; done\necho "$@" >> "${scratch}/asked"\n`)
-  await chmod(fake, 0o755)
-  process.env.STUDIO_CHROME = fake
-  server = createServer((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<h1>${req.url}</h1>`) })
-  await new Promise<void>((go) => server.listen(0, '127.0.0.1', go))
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-})
-afterAll(async () => {
-  if (saved === undefined) delete process.env.STUDIO_CHROME
-  else process.env.STUDIO_CHROME = saved
-  await new Promise((done) => server.close(done))
-  await rm(scratch, { recursive: true, force: true })
-})
 afterEach(async () => { await daemon?.close(); daemon = undefined })
+
+/** An app that takes stills: each asked recorded; an address on port 9 doesn't load, as the app would say. */
+function stills() {
+  const asked: { thread: string; url: string; width: number; height: number; scheme?: string }[] = []
+  return {
+    asked,
+    pages: {
+      capture(thread: string, { url, width, height, scheme }: { url: string; width: number; height: number; scheme?: 'light' | 'dark' }) {
+        asked.push({ thread, url, width, height, ...(scheme ? { scheme } : {}) })
+        if (url.includes(':9/')) throw new Error(`${url} didn't load: ERR_CONNECTION_REFUSED.`)
+        return { data: PNG, mimeType: 'image/png' as const, width, height, url }
+      },
+    },
+  }
+}
 
 const frame = (id: string, label: string) => ({ id, letter: id.at(-1)!.toUpperCase(), label, url: `http://localhost:5173/deck?v=${id}`, viewport: { width: 1280, height: 800 }, scheme: 'light' as const })
 const CANVAS_4: Canvas = {
@@ -91,8 +82,9 @@ describe('what a send says', () => {
 
 describe('the canvas, in a daemon', () => {
   it('the agent adds a brief and a round, its frames captured; the pane marks one and sends it; the agent answers', async () => {
+    const { asked, pages } = stills()
     daemon = await testDaemon({
-      profile,
+      profile, pages,
       model: [
         callTool('studio_add', {
           title: 'deck-proofs',
@@ -123,11 +115,11 @@ describe('the canvas, in a daemon', () => {
       ['r1b', 'B', 'Picture first', { width: 800, height: 600 }, 'dark', false],
     ])
     expect((await daemon.toolCalls(thread))[0]!.result).toMatchObject({ isError: false, text: expect.stringContaining('Captured 2 of 2.') })
-    // Asked at each frame's viewport, dark where it's dark.
-    const { readFile } = await import('node:fs/promises')
-    const asked = await readFile(join(scratch, 'asked'), 'utf8')
-    expect(asked).toContain('--window-size=800,600')
-    expect(asked).toMatch(/--force-dark-mode.*deck\?v=r1b/)
+    // Asked for in the thread, at each frame's viewport, dark where it's dark.
+    expect(asked).toEqual([
+      { thread: thread.id, url: `${base}/deck?v=r1a`, width: 1280, height: 800, scheme: 'light' },
+      { thread: thread.id, url: `${base}/deck?v=r1b`, width: 800, height: 600, scheme: 'dark' },
+    ])
 
     // The pane reads a snapshot.
     const shot = await daemon.call<{ data: string; mimeType: string }>('studio.snapshot', { thread: thread.id, frame: 'r1a' })
@@ -146,16 +138,18 @@ describe('the canvas, in a daemon', () => {
     expect(preview.text).toContain('2 new marks on deck-proofs, round 1:')
     expect(preview.text).toContain('2. Circled on “Dense rows” (round 1), 10%–60% across and 20%–50% down: “This row is the one.”')
 
-    const { id: picture } = await daemon.call<{ id: string }>('studio.stage', { thread: thread.id, data: shot.data })
-    expect(await daemon.dispatch('studio.send', { thread: thread.id, picture })).toEqual({ sent: 2 })
+    expect(await daemon.dispatch('studio.send', { thread: thread.id, attachments: [{ name: 'marks.png', mimeType: 'image/png', data: shot.data }] })).toEqual({ sent: 2 })
     await daemon.until(async () => (await daemon!.info(thread)).status.state !== 'working' && (await daemon!.toolCalls(thread)).length >= 5)
     await daemon.idle(thread)
 
-    // One message, the words and the payload, with the picture.
+    // One message from Studio: the words, the picture (kept in the thread's folder, given to the model as an image), and
+    // the payload for the agent alone.
     const transcript = await daemon.transcript(thread)
     expect(transcript).toContain('2 new marks on deck-proofs, round 1:')
     expect(transcript).toContain('studio-payload')
+    expect(transcript).toContain('marks-round-1.png')
     expect(transcript).toMatch(/"type":\s*"image"/)
+    expect(transcript).toMatch(/"by":\s*"studio",\s*"context":\s*1/)
 
     // The agent's answer: round 2 built on the chosen frame, the marks resolved.
     await canvas.until((c) => c.marks.every((m) => m.status === 'resolved') && c.rounds.length === 3)
@@ -173,13 +167,9 @@ describe('the canvas, in a daemon', () => {
   })
 
   it("says why a frame wasn't captured, and builds only on frames there are", async () => {
-    // A port nothing listens on.
-    const closed = createServer()
-    await new Promise<void>((go) => closed.listen(0, '127.0.0.1', go))
-    const gone = `http://127.0.0.1:${(closed.address() as { port: number }).port}/nothing`
-    await new Promise((done) => closed.close(done))
+    const gone = 'http://127.0.0.1:9/nothing'
     daemon = await testDaemon({
-      profile,
+      profile, pages: stills().pages,
       model: [
         callTool('studio_add', { brief: { ask: 'Try it' }, round: { kind: 'Directions' }, frames: [{ url: gone, label: 'Gone' }] }),
         callTool('studio_add', { round: { kind: 'Next', from: ['r9z'] } }),
@@ -189,11 +179,11 @@ describe('the canvas, in a daemon', () => {
     const thread = await daemon.thread('Go')
     const [added, refused] = await daemon.toolCalls(thread)
     expect(added!.result?.text).toContain('Captured 0 of 1.')
-    expect(added!.result?.text).toContain(`Nothing answers at ${gone}`)
+    expect(added!.result?.text).toContain(`${gone} didn't load: ERR_CONNECTION_REFUSED.`)
     expect(refused!.result).toMatchObject({ isError: true, text: expect.stringContaining('No frame r9z to build on') })
     const canvas = await daemon.watch<Canvas>(CANVAS, { scope: thread.id })
     await canvas.until((c) => c.rounds.length === 2)
-    expect(canvas.value!.rounds[1]!.frames[0]).toMatchObject({ capturing: false, error: expect.stringContaining('Nothing answers') })
-    expect(describeCanvas(canvas.value!)).toContain(`r1a A "Gone" ${gone} 1280x800 light, not captured: Nothing answers`)
+    expect(canvas.value!.rounds[1]!.frames[0]).toMatchObject({ capturing: false, error: expect.stringContaining("didn't load") })
+    expect(describeCanvas(canvas.value!)).toContain(`r1a A "Gone" ${gone} 1280x800 light, not captured:`)
   })
 })

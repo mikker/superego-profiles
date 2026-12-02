@@ -1,41 +1,18 @@
 // @vitest-environment happy-dom
 // studio's pane over a real daemon: the canvas the agent made, drawn (rounds, cards, frames, marks), and Send to thread
-// previewing what the agent reads and sending it. A stand-in browser captures (STUDIO_CHROME), as in studio.test.ts.
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+// previewing what the agent reads and sending it. An app takes the stills (testDaemon's `pages`), as in studio.test.ts.
+import { readFile } from 'node:fs/promises'
+import { afterEach, expect, it } from 'vitest'
 import { callTool, mountUi, say, testDaemon, type TestDaemon, type TestWindow } from 'superego/testing'
 import ui from './ui.tsx'
 import { CANVAS, type Canvas } from './shared.ts'
 
 const profile = new URL('..', import.meta.url).pathname
-const fixture = new URL('./test/page.png', import.meta.url).pathname
+const PNG = (await readFile(new URL('./test/page.png', import.meta.url))).toString('base64')
+const base = 'http://localhost:5173'
 
 let daemon: TestDaemon | undefined
 let window: TestWindow | undefined
-let server: Server
-let base = ''
-let scratch = ''
-const saved = process.env.STUDIO_CHROME
-
-beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), 'studio-ui-'))
-  const fake = join(scratch, 'chrome')
-  await writeFile(fake, `#!/bin/sh\nfor a; do case "$a" in --screenshot=*) cp "${fixture}" "\${a#--screenshot=}";; esac; done\n`)
-  await chmod(fake, 0o755)
-  process.env.STUDIO_CHROME = fake
-  server = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
-  await new Promise<void>((go) => server.listen(0, '127.0.0.1', go))
-  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-})
-afterAll(async () => {
-  if (saved === undefined) delete process.env.STUDIO_CHROME
-  else process.env.STUDIO_CHROME = saved
-  await new Promise((done) => server.close(done))
-  await rm(scratch, { recursive: true, force: true })
-})
 afterEach(async () => {
   await window?.unmount()
   await daemon?.close()
@@ -45,6 +22,7 @@ afterEach(async () => {
 it('draws the canvas, and sends the marks with a preview of what the agent reads', async () => {
   daemon = await testDaemon({
     profile,
+    pages: { capture: (_thread, { url, width, height }) => ({ data: PNG, mimeType: 'image/png', width, height, url }) },
     model: [
       callTool('studio_add', {
         title: 'deck-proofs',
@@ -68,7 +46,7 @@ it('draws the canvas, and sends the marks with a preview of what the agent reads
   const text = page.text()
   for (const words of ['deck-proofs', 'Brief', 'The ask', 'The proof cards are heavy.', 'My read:', 'Round 1', 'Directions',
     'Is the picture the proof?', 'Dense rows', 'Picture first', 'Should this say Mark done?']) expect(text).toContain(words)
-  expect(page.find('.studio-frame__url')?.textContent).toBe(`${base.replace('http://', '')}/deck?v=r1a`)
+  expect(page.find('.studio-frame__url')?.textContent).toBe('localhost:5173/deck?v=r1a')
   expect(page.find('.studio__ink ellipse')).toBeTruthy()
   expect(page.find('.studio__links path')).toBeTruthy()
 
@@ -76,12 +54,17 @@ it('draws the canvas, and sends the marks with a preview of what the agent reads
   await window.until(() => page.text().includes('2 new marks on deck-proofs, round 1:'))
   expect(page.text()).toContain('1. On “Dense rows” (round 1), 84% across and 19% down: “Should this say Mark done?”')
   // The dialog's Send (the composer has one too).
-  await page.click('.studio-send__foot button')
+  ;[...document.querySelectorAll<HTMLButtonElement>('.studio-send button')].find((b) => b.textContent === 'Send')!.click()
   await canvas.until((c) => c.marks.every((m) => m.status === 'sent'))
   await daemon.idle(thread)
   expect(await daemon.transcript(thread)).toContain('2 new marks on deck-proofs, round 1:')
   await window.until(() => page.text().includes('Nothing to send'))
-  // The message: its words in the bubble, the payload a chip under it (the agent has it whole).
-  await window.until(() => page.text().includes('Payload: 2 marks'))
+  // The message: Studio's, folded to its first line; the payload is the agent's alone, not shown.
+  await window.until(() => Boolean(page.find('.msg-from')))
+  expect(page.find('.msg-from__who')?.textContent).toBe('Studio')
+  expect(page.find('.msg-from__line')?.textContent).toBe('2 new marks on deck-proofs, round 1:')
+  page.find('.msg-from summary')!.click()
+  await window.until(() => Boolean(page.find('.msg-from__said')))
+  expect(page.find('.msg-from__said')!.textContent).toContain('On “Dense rows” (round 1), 84% across and 19% down')
   expect(page.text()).not.toContain('studio-payload')
 })

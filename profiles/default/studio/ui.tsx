@@ -4,7 +4,7 @@
 // the agent reads. Frames show their snapshot; one at a time can go live (a web view) or open in a web pane.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import {
-  ArrowSquareOutIcon, Button, call, CameraIcon, CheckIcon, Chip, CodeIcon, CircleIcon, CursorIcon, defineUiExtension, HandIcon, has, Markdown,
+  ArrowSquareOutIcon, Button, call, CameraIcon, CheckIcon, CircleIcon, CursorIcon, defineUiExtension, Dialog, HandIcon, has, Markdown,
   NotePencilIcon, PaneMessage, PencilSimpleIcon, ShapesIcon, SparkleIcon, useDispatch, useLocalState, useMethod, useTabNote, useValue, WebView,
   type MachineEntry, type PaneProps, type ThreadInfo,
 } from 'superego/ui'
@@ -13,7 +13,7 @@ import {
   anchorOf, bodyOf, CARD_H, connectors, FRAME_HEAD, frameNear, layout, toFrame, toWorld,
   type Layout, type Rect,
 } from './layout.ts'
-import { about, CANVAS, PANE, PAYLOAD_HEAD, pending, type Canvas, type Frame, type Mark, type Outbox, type Payload, type Shape } from './shared.ts'
+import { about, CANVAS, PANE, pending, type Canvas, type Frame, type Mark, type Outbox, type Shape } from './shared.ts'
 
 type Tool = 'select' | 'hand' | 'note' | 'pen' | 'ellipse'
 type View = { x: number; y: number; z: number }
@@ -563,8 +563,8 @@ function SendDialog({ machine, thread, canvas, onClose, onSent }: {
         ? await compose(canvas, marks, (frame) => call<{ data: string; mimeType: string }>(machine.id, 'studio.snapshot', { thread: thread.id, frame })
           .then((s) => `data:${s.mimeType};base64,${s.data}`))
         : undefined
-      const staged = image ? await call<{ id: string }>(machine.id, 'studio.stage', { thread: thread.id, data: image }) : undefined
-      const { sent } = await dispatch('studio.send', { thread: thread.id, ...(staged ? { picture: staged.id } : {}) }, { machine: machine.id }) as { sent: number }
+      const attachments = image ? [{ name: 'marks.png', mimeType: 'image/png', data: image }] : []
+      const { sent } = await dispatch('studio.send', { thread: thread.id, attachments }, { machine: machine.id }) as { sent: number }
       onSent(sent)
     } catch (e) {
       setError((e as Error).message)
@@ -572,35 +572,21 @@ function SendDialog({ machine, thread, canvas, onClose, onSent }: {
     }
   }
 
-  const close = useRef(onClose)
-  close.current = onClose
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close.current() } }
-    window.addEventListener('keydown', esc, true)
-    return () => window.removeEventListener('keydown', esc, true)
-  }, [])
-
-  // Drawn over the canvas, not as a window dialog: it's about what's on it, and stays above a live frame's page.
   return (
-    <div className="studio-send" data-studio-stop data-superego-overlay onPointerDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="studio-send__box" role="dialog" aria-modal aria-label="Send to thread">
-        <header className="studio-send__head">
-          <b>Send to thread</b><span>{thread.title}</span>
-          <button type="button" className="studio-send__cancel" onClick={onClose}>Cancel <kbd>esc</kbd></button>
-        </header>
-        <div className="studio-send__tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === 'prose'} className={tab === 'prose' ? 'is-on' : ''} onClick={() => setTab('prose')}>As the agent reads it</button>
-          <button type="button" role="tab" aria-selected={tab === 'json'} className={tab === 'json' ? 'is-on' : ''} onClick={() => setTab('json')}>Payload (JSON)</button>
-        </div>
-        <pre className="studio-send__text superego-selectable" data-studio-scroll>
-          {box.error ? box.error.message : !data ? (box.loading ? 'Loading…' : 'Nothing to send.') : tab === 'prose' ? data.text : JSON.stringify(data.payload, null, 2)}
-        </pre>
-        <footer className="studio-send__foot">
-          <span>{error ?? (picture ? 'One message, with a picture' : 'One message')}</span>
-          <Button variant="primary" disabled={!data || busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button>
-        </footer>
+    <Dialog onClose={onClose} size="large" className="studio-send"
+      title={<span className="studio-send__title">Send to thread <span>{thread.title}</span></span>}
+      footer={<>
+        <span className="studio-send__foot">{error ?? (picture ? 'One message, with a picture' : 'One message')}</span>
+        <Button variant="primary" disabled={!data || busy} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button>
+      </>}>
+      <div className="studio-send__tabs" role="tablist">
+        <button type="button" role="tab" aria-selected={tab === 'prose'} className={tab === 'prose' ? 'is-on' : ''} onClick={() => setTab('prose')}>As the agent reads it</button>
+        <button type="button" role="tab" aria-selected={tab === 'json'} className={tab === 'json' ? 'is-on' : ''} onClick={() => setTab('json')}>Payload (JSON)</button>
       </div>
-    </div>
+      <pre className="studio-send__text superego-selectable">
+        {box.error ? box.error.message : !data ? (box.loading ? 'Loading…' : 'Nothing to send.') : tab === 'prose' ? data.text : JSON.stringify(data.payload, null, 2)}
+      </pre>
+    </Dialog>
   )
 }
 
@@ -720,22 +706,13 @@ const STYLES = `
 .studio__nav-tick { width: 10px; height: 1.5px; background: color-mix(in oklab, var(--superego-muted) 70%, transparent); border-radius: 1px; }
 .studio__nav button.is-on .studio__nav-tick { width: 18px; background: var(--superego-text); }
 
-.studio-send { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px;
-  background: color-mix(in oklab, var(--superego-text) 22%, transparent); }
-.studio-send__box { width: min(680px, 100%); box-sizing: border-box; padding: 16px; border-radius: 14px; background: var(--studio-card);
-  box-shadow: 0 20px 50px -20px rgb(0 0 0 / .45); display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
-.studio-send__head { display: flex; align-items: baseline; gap: 8px; }
-.studio-send__head span { color: var(--superego-muted); }
-.studio-send__cancel { all: unset; margin-left: auto; color: var(--superego-muted); font-size: 12.5px; }
-.studio-send__cancel:hover { color: var(--superego-text); }
-.studio-send__cancel kbd { font: inherit; font-size: 11px; opacity: .7; }
-.studio-send__tabs { align-self: flex-start; display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; border: 1px solid var(--superego-border); }
+.studio-send__title span { color: var(--superego-muted); font-weight: 400; margin-left: 6px; }
+.studio-send__tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; border: 1px solid var(--superego-border); margin-bottom: 10px; }
 .studio-send__tabs button { all: unset; padding: 3px 9px; border-radius: 6px; font-size: 12.5px; color: var(--superego-muted); }
 .studio-send__tabs button.is-on { background: var(--superego-hover); color: var(--superego-text); }
 .studio-send__text { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--superego-hover); font-family: var(--superego-mono);
   font-size: 12px; line-height: 1.55; white-space: pre-wrap; max-height: 50vh; overflow: auto; }
-.studio-send__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.studio-send__foot span { font-size: 12.5px; color: var(--superego-muted); }
+.studio-send__foot { margin-right: auto; font-size: 12.5px; color: var(--superego-muted); }
 .studio-tabnote { font-variant-numeric: tabular-nums; color: var(--studio-orange, #e5873a); }
 `
 
@@ -744,19 +721,5 @@ export default defineUiExtension({
   setup(superego) {
     superego.pane(PANE, { title: 'Iteration canvas', icon: ShapesIcon, component: StudioPane, menu: true, defaultWidth: (room: number) => Math.round(room * 0.6) })
     superego.style(STYLES)
-    // A send's payload goes to the agent after its words; under the message, it's a chip (its JSON on hover).
-    superego.composer.sentWith<Payload>({
-      read(blocks) {
-        const found = blocks.flatMap((b, i) => b.type === 'text' && b.text?.startsWith(PAYLOAD_HEAD) ? [i] : [])
-        if (!found.length) return undefined
-        const items = found.flatMap((i) => {
-          try { return [JSON.parse(blocks[i]!.text!.slice(PAYLOAD_HEAD.length).replace(/\n```$/, '')) as Payload] } catch { return [] }
-        })
-        return { items, blocks: found }
-      },
-      component: ({ items }) => <>{items.map((p, i) => (
-        <Chip key={i} icon={<CodeIcon size={12} />} title={JSON.stringify(p, null, 2)}>Payload: {p.marks.length} mark{p.marks.length === 1 ? '' : 's'}</Chip>
-      ))}</>,
-    })
   },
 })

@@ -16,10 +16,10 @@ sends the marks back as one message.
   frame. Pending marks are numbered as the message will number them; Delete removes a selected one; double-click a
   pending note to edit it.
 - **Send to thread** (the pill at the top left, "N to send"): a preview of exactly what the agent reads, as words and as
-  the payload (JSON), then one message: the words in the user's bubble, the picture attached (each marked frame's
-  snapshot with its marks drawn on and numbered, `marks-round-N.png`), and the payload given to the agent after the
-  words (`beforeSend`), shown under the bubble as a chip. The message asks for a new round with `studio_add` and each
-  mark resolved with `studio_resolve`.
+  the payload (JSON), then one message from Studio (`threads.send`): the words, the picture attached (each marked
+  frame's snapshot with its marks drawn on and numbered, `marks-round-N.png`), and the payload as what the agent alone
+  is told (`context`: not shown in the message). The message asks for a new round with `studio_add` and each mark
+  resolved with `studio_resolve`.
 - **Agent tools**: `studio_add` (a title, the brief, a new round with its card and what it builds on, a card for the
   latest round, frames by URL and viewport, frames chosen or dropped; it answers once the frames are captured),
   `studio_resolve` (a mark, with a line of what became of it, shown under the mark), `studio_read` (the canvas in
@@ -32,9 +32,10 @@ value `studio.canvas`. Snapshots are PNGs in the extension's folder (`~/.supereg
 read by the pane through `studio.snapshot`. Layout isn't stored: `layout.ts` works it out from the canvas (and the
 cards' measured heights), so the pane, the minimap and the picture agree.
 
-**Capture** is headless Chrome (or Chromium, Brave, Edge; `STUDIO_CHROME` names another) run once per frame with
-`--screenshot` at the frame's viewport, `--force-dark-mode` for a dark one, in a throwaway profile folder, three at a
-time. An http(s) URL that nothing answers is said so, rather than captured as Chrome's error page.
+**Capture** is Superego's (`superego.pages.capture`, extension API 5.49): the user's app loads each frame's URL on a page
+of its own at the frame's viewport and scheme, under the thread's page rules (local pages, and sites the user let the
+agent use), and gives back a PNG. With no app open, a frame says so ("No Superego app is open…") and can be captured
+again from the canvas.
 
 **The picture** is drawn in the window (a 2D canvas): the daemon has none. Where the window can't draw one, the message
 goes without it and says nothing of one.
@@ -45,20 +46,18 @@ goes without it and says nothing of one.
 |---|---|
 | `studio.mark` | `{ thread, frame, shape, text? }` → `{ id }`: a pending mark. `shape`: `{ kind: 'ellipse', x, y, w, h }`, `{ kind: 'pen', points }` or `{ kind: 'note', x, y }`, in fractions of the frame |
 | `studio.editMark`, `studio.unmark` | change a mark's text or shape; remove a pending one |
-| `studio.send` | `{ thread, picture? }`: send the pending marks (`picture`: an id `studio.stage` gave) |
+| `studio.send` | `{ thread, attachments? }`: send the pending marks, with the picture the pane drew (a PNG) |
 | `studio.recapture` | `{ thread, frame }`: capture a frame again |
 | `studio.open` | open the pane beside the thread |
 | `studio.outbox` | method: what a send would say (`{ marks, text, payload }`), or null |
-| `studio.stage` | method: keep a picture (base64 PNG) for the next send, out of the action log |
 | `studio.snapshot` | method: a frame's snapshot, base64 |
 
 ## Files
 
-`daemon.ts` (state, capture queue, tools, actions), `capture.ts` (headless Chrome), `shared.ts` (the canvas's shape,
-and the words a send says), `layout.ts` (where everything goes), `compose.ts` (the picture), `ui.tsx` (the pane and the
-payload chip). Tests: `studio.test.ts` (the words; the daemon with a stand-in browser: the agent's rounds, marks, the
-send with its picture and payload, the agent's answer, a page that doesn't answer) and `ui.test.tsx` (the pane drawn
-over a real daemon, the send dialog's preview, the message and its chip).
+`daemon.ts` (state, capturing, tools, actions), `shared.ts` (the canvas's shape,
+and the words a send says), `layout.ts` (where everything goes), `compose.ts` (the picture), `ui.tsx` (the pane). Tests: `studio.test.ts` (the words; the daemon with an app taking stills, `testDaemon({ pages })`: the agent's
+rounds, marks, the send with its picture and payload, the agent's answer, a page that doesn't load) and `ui.test.tsx` (the pane drawn
+over a real daemon, the send dialog's preview, the message as Studio's, its payload unshown).
 
 The `chief-of-staff` profile has studio too, as it has run and tickets: `../default/studio/daemon.ts`, and its UI
 through `chief-of-staff/studio`, a symlink to this folder.

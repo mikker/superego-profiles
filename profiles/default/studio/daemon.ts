@@ -1,23 +1,17 @@
 // studio, daemon half: a thread's iteration canvas. The canvas (rounds, the agent's cards, captured frames, the user's
 // marks) is kept with the thread (`superego.state`) and published, scoped by the thread, for the pane to draw. The
-// agent adds to it (`studio_add`, which captures the frames' pages into snapshots), reads it (`studio_read`) and
-// resolves the user's marks (`studio_resolve`); the pane marks frames and sends the marks to the thread, a picture
-// with them drawn on attached.
-import { mkdir, readFile, rename, rm } from 'node:fs/promises'
+// agent adds to it (`studio_add`, which captures the frames' pages into snapshots: `superego.pages.capture`), reads it
+// (`studio_read`) and resolves the user's marks (`studio_resolve`); the pane marks frames and sends the marks to the
+// thread (`threads.send`): the words, a picture with the marks drawn on, and the payload for the agent alone.
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   arr, type Json, defineAction, defineDaemonExtension, defineExtension, defineTool, int, lit, num, obj, opt, RpcError, section, str, union,
 } from 'superego'
-import { captureWithChrome, type Capture } from './capture.ts'
 import {
   about, CANVAS, DEFAULT_VIEWPORT, EMPTY, describeMark, frameOf, lastRound, outbox, PANE, payloadBlock, pending, pictureName,
   type Canvas, type Frame, type Mark, type Round, type Scheme, type Shape,
 } from './shared.ts'
-
-/** Captures at once, at most. */
-const CAPTURES = 3
-/** Staged pictures are kept this long before a send takes them. */
-const STAGED_MS = 10 * 60_000
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
@@ -30,39 +24,27 @@ export default defineDaemonExtension({
 
     const snapshots = join(superego.dir, 'snapshots')
     const fileOf = (thread: string, name: string) => join(snapshots, thread, name)
-    const capture: Capture = captureWithChrome
 
     // ── Capturing ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-    let running = 0
-    const queue: (() => void)[] = []
-    async function slot<T>(work: () => Promise<T>): Promise<T> {
-      if (running >= CAPTURES) await new Promise<void>((go) => queue.push(go))
-      running++
-      try { return await work() } finally { running--; queue.shift()?.() }
-    }
 
     const setFrame = (thread: string, id: string, change: (frame: Frame) => Frame) => edit(thread, (canvas) => ({
       ...canvas, rounds: canvas.rounds.map((r) => ({ ...r, frames: r.frames.map((f) => f.id === id ? change(f) : f) })),
     }))
 
     /** Capture a frame's page into its snapshot; its error, if it couldn't. */
-    async function captureFrame(thread: string, frame: Frame, signal?: AbortSignal): Promise<string | undefined> {
+    async function captureFrame(thread: string, frame: Frame): Promise<string | undefined> {
       await setFrame(thread, frame.id, (f) => ({ ...f, capturing: true, error: undefined }))
       const at = Date.now()
       const name = `${frame.id}-${at}.png`
-      const out = fileOf(thread, name)
       try {
+        const still = await superego.pages.capture(thread, { url: frame.url, ...frame.viewport, scheme: frame.scheme })
         await mkdir(join(snapshots, thread), { recursive: true })
-        await reachable(frame.url)
-        await slot(() => capture({ url: frame.url, viewport: frame.viewport, scheme: frame.scheme, out: `${out}.part.png`, signal: signal ? AbortSignal.any([signal, superego.signal]) : superego.signal }))
-        await rename(`${out}.part.png`, out)
+        await writeFile(fileOf(thread, name), Buffer.from(still.data, 'base64'))
         const before = frameOf(await read(thread), frame.id)?.frame.snapshot
         await setFrame(thread, frame.id, (f) => ({ ...f, capturing: false, snapshot: name, captured: at, error: undefined }))
         if (before && before !== name) await rm(fileOf(thread, before), { force: true })
         return undefined
       } catch (error) {
-        await rm(`${out}.part.png`, { force: true }).catch(() => {})
         const message = (error as Error).message
         if (!superego.signal.aborted) await setFrame(thread, frame.id, (f) => ({ ...f, capturing: false, error: message }))
         return message
@@ -159,39 +141,16 @@ export default defineDaemonExtension({
 
     // ── Sending marks ──────────────────────────────────────────────────────────────────────────────────────────────
 
-    /**
-     * The payload of a send under way, by thread: the user's bubble shows the words (and the picture), and the agent is
-     * given the payload with them (beforeSend, below), matched by the words.
-     */
-    const payloads = new Map<string, { text: string; payload: string }>()
-    superego.beforeSend(({ thread, text, content }) => {
-      const sending = payloads.get(thread.id)
-      if (!sending || sending.text !== text) return
-      payloads.delete(thread.id)
-      return [...content, { type: 'text', text: sending.payload }]
-    })
-
-    /** Pictures the pane made for a send, by id: kept apart so the action log doesn't carry them. */
-    const staged = new Map<string, { thread: string; data: string; at: number }>()
-
-    async function send(thread: string, picture?: string) {
+    /** Send the pending marks: the words, the picture the pane drew (if it could), and the payload for the agent alone. */
+    async function send(thread: string, picture: { name: string; mimeType: string; data: string } | undefined) {
       const canvas = await read(thread)
-      const image = picture ? staged.get(picture) : undefined
-      if (picture && (!image || image.thread !== thread)) throw new RpcError('not_found', 'That picture is gone: send again.')
-      const box = outbox(canvas, { picture: Boolean(image) })
+      const box = outbox(canvas, { picture: Boolean(picture) })
       if (!box) throw new RpcError('invalid_params', 'Nothing to send: mark a frame first.')
       const round = lastRound(canvas)
-      payloads.set(thread, { text: box.text, payload: payloadBlock(box) })
-      try {
-        await superego.dispatch('thread.send', {
-          thread, text: box.text,
-          ...(image ? { attachments: [{ name: pictureName(round), mimeType: 'image/png', data: image.data }] } : {}),
-        })
-      } catch (error) {
-        payloads.delete(thread)
-        throw error
-      }
-      if (picture) staged.delete(picture)
+      await superego.threads.send(thread, box.text, {
+        context: payloadBlock(box),
+        ...(picture ? { attachments: [{ ...picture, name: pictureName(round) }] } : {}),
+      })
       const sent = new Set(box.marks)
       await edit(thread, (c) => ({ ...c, marks: c.marks.map((m) => sent.has(m.id) && m.status === 'pending' ? { ...m, status: 'sent', sentIn: round } : m) }))
       return { sent: box.marks.length }
@@ -218,15 +177,6 @@ export default defineDaemonExtension({
       const box = outbox(await read(thread), { picture: picture ?? true })
       return box ?? null
     }, { params: obj({ thread, picture: opt(union([lit(true), lit(false)])) }) })
-
-    // A picture for the next send, from the pane (base64 PNG): kept here, named by the id it answers.
-    superego.method('studio.stage', async ({ thread, data }) => {
-      const now = Date.now()
-      for (const [id, s] of staged) if (now - s.at > STAGED_MS) staged.delete(id)
-      const id = `p${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`
-      staged.set(id, { thread, data, at: now })
-      return { id }
-    }, { params: obj({ thread, data: str({ minLength: 1 }) }) })
 
     superego.action(defineAction({
       id: 'studio.mark', title: 'Mark a frame', expose: ['ui', 'cli'], params: obj({ thread, frame: str(), shape, text: opt(str()) }),
@@ -265,8 +215,9 @@ export default defineDaemonExtension({
 
     superego.action(defineAction({
       id: 'studio.send', title: 'Send marks to the thread', description: "Send the canvas's pending marks to its thread, as one message.", expose: ['ui', 'cli'],
-      params: obj({ thread, picture: opt(str({ description: 'a picture studio.stage kept' })) }),
-      run: ({ thread, picture }) => send(thread, picture),
+      // The picture: the marked frames with their marks drawn on, as the pane drew it (a PNG).
+      params: obj({ thread, attachments: opt(arr(obj({ name: str(), mimeType: lit('image/png'), data: str({ minLength: 1 }) }), { maxItems: 1 })) }),
+      run: ({ thread, attachments }) => send(thread, attachments?.[0]),
     }))
 
     superego.action(defineAction({
@@ -324,12 +275,12 @@ export default defineDaemonExtension({
               as: union([lit('chosen'), lit('dropped'), lit('none')], { description: 'chosen: carried on; dropped: let go; none: neither' }),
             }))),
           }),
-          async execute(args, api, context) {
+          async execute(args, api) {
             const id = threadOf(api)
             const { frames, done } = await add(id, args)
             void show(id)
             if (frames.length) api.output(`capturing ${frames.map((f) => f.url).join(', ')}…\n`)
-            const errors = await Promise.all(frames.map((f) => captureFrame(id, f, context?.abortSignal)))
+            const errors = await Promise.all(frames.map((f) => captureFrame(id, f)))
             const failed = frames.map((f, i) => errors[i] ? `${f.id} (${f.url}): ${errors[i]}` : undefined).filter(Boolean)
             const lines = [
               done.length ? `Done: ${done.join('; ')}.` : 'Nothing to add.',
@@ -373,7 +324,6 @@ export default defineDaemonExtension({
       ].join(' '))],
     }))
 
-    return () => { staged.clear() }
   },
 })
 
@@ -399,18 +349,3 @@ export function describeCanvas(canvas: Canvas): string {
   if (waiting) out.push('', `${waiting} not sent yet.`)
   return out.join('\n')
 }
-
-/** Throws when nothing answers at an http(s) address, as Chrome would capture its error page instead. */
-async function reachable(url: string) {
-  if (!/^https?:/i.test(url)) return
-  try {
-    await fetch(url, { method: 'GET', signal: AbortSignal.timeout(10_000), redirect: 'follow' }).then((r) => r.body?.cancel())
-  } catch (error) {
-    const refused = (e: unknown): boolean => {
-      const x = e as { code?: string; cause?: unknown; errors?: unknown[] } | undefined
-      return Boolean(x && (x.code === 'ECONNREFUSED' || refused(x.cause) || x.errors?.some(refused)))
-    }
-    throw new Error(refused(error) ? `Nothing answers at ${url}: is its server running?` : `Couldn't reach ${url}: ${(error as Error).message}`)
-  }
-}
-

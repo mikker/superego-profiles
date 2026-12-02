@@ -7,7 +7,7 @@ export const CANVAS = 'studio.canvas'
 export const PANE = 'studio'
 
 export const about = {
-  name: 'studio', version: '0.1.0', api: '^5.47', title: 'Studio',
+  name: 'studio', version: '0.2.0', api: '^5.49', title: 'Studio',
   panes: { [PANE]: "the thread's iteration canvas: the brief, then each round's cards and captured frames, top to bottom, with the user's marks on them; no params" },
 }
 
@@ -207,8 +207,5 @@ export function outbox(canvas: Canvas, { picture }: { picture: boolean }): Outbo
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-/** How the payload's block starts, for the window to know it. */
-export const PAYLOAD_HEAD = 'Payload:\n```json studio-payload\n'
-
-/** The payload as the agent is given it, after the words. */
-export const payloadBlock = (box: Outbox) => `${PAYLOAD_HEAD}${JSON.stringify(box.payload, null, 2)}\n\`\`\``
+/** The payload as the agent alone is told it, after the words (`threads.send`'s `context`). */
+export const payloadBlock = (box: Outbox) => `Payload:\n\`\`\`json studio-payload\n${JSON.stringify(box.payload, null, 2)}\n\`\`\``
