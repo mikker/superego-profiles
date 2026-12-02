@@ -57,11 +57,12 @@ Status answers: what landed; what's in flight and what it's doing; what's waitin
 when the user asks how things stand.
 
 Small fixes (an icon, a one-liner) you may do directly rather than delegate.`,
-  // run (the folder's dev command) and tickets (the folder's tk tickets) live in the default profile; listed here so
-  // these threads have them too. The daemon halves are taken from there (one set-up each, shared with default's
-  // threads). run has no UI half (Processes draws it); the window loads a profile's UI only from inside its own
-  // folder, so tickets' comes through ./tickets, a symlink to ../default/tickets.
-  extensions: ['./staff.ts', '../default/run/daemon.ts', '../default/tickets/daemon.ts'],
-  ui: ['./board.tsx', './tickets/ui.tsx'],
+  // run (the folder's dev command), tickets (the folder's tk tickets) and studio (the iteration canvas, where the lead
+  // shows the user each round of a design's directions, its lanes' pages among them) live in the default profile;
+  // listed here so these threads have them too. The daemon halves are taken from there (one set-up each, shared with
+  // default's threads). run has no UI half (Processes draws it); the window loads a profile's UI only from inside its
+  // own folder, so tickets' and studio's come through ./tickets and ./studio, symlinks into ../default.
+  extensions: ['./staff.ts', '../default/run/daemon.ts', '../default/tickets/daemon.ts', '../default/studio/daemon.ts'],
+  ui: ['./board.tsx', './tickets/ui.tsx', './studio/ui.tsx'],
   mcpServers: ['sentry'],
 })
