@@ -182,17 +182,19 @@ describe('the profiles that list tickets', () => {
       const text = await readFile(join(ref.dir, 'profile.ts'), 'utf8').catch(() => '')
       if (!/tickets\/(ui|daemon)\.tsx?/.test(text)) continue
       listing.push(name)
-      const { entries } = await daemon.call<{ entries: string[] }>('profile.ui', ref)
-      expect(entries.some((e) => /tickets\/ui\.tsx$/.test(e)), `${name} lists tickets' UI`).toBe(true)
+      // Each entry is a module in its own profile's folder (this one's, or one it extends).
+      const { entries } = await daemon.call<{ entries: { dir: string; path: string }[] }>('profile.ui', ref)
+      expect(entries.some((e) => /tickets\/ui\.tsx$/.test(e.path)), `${name} lists tickets' UI`).toBe(true)
       const queue = [...entries]
       const seen = new Set<string>()
       while (queue.length) {
-        const path = queue.shift()!
-        if (seen.has(path)) continue
-        seen.add(path)
-        const module = await daemon.call<{ path: string; code: string }>('profile.module', { ...ref, path })
-          .catch((error: Error) => { throw new Error(`${name}: ${path}: ${error.message}`) })
-        for (const [, spec] of module.code.matchAll(/(?:from|import)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push(normalize(join(dirname(module.path), spec!)))
+        const entry = queue.shift()!
+        const key = `${entry.dir}:${entry.path}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const module = await daemon.call<{ path: string; code: string }>('profile.module', { ...ref, path: entry.path, from: entry.dir })
+          .catch((error: Error) => { throw new Error(`${name}: ${entry.path}: ${error.message}`) })
+        for (const [, spec] of module.code.matchAll(/(?:from|import)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push({ dir: entry.dir, path: normalize(join(dirname(module.path), spec!)) })
       }
     }
     expect(listing.sort()).toEqual(['chief-of-staff', 'default'])
