@@ -61,8 +61,8 @@ and the words a send says), `layout.ts` (where everything goes), `compose.ts` (t
 rounds, marks, the send with its picture and payload, the agent's answer, a page that doesn't load) and `ui.test.tsx` (the pane drawn
 over a real daemon, the send dialog's preview, the message as Studio's, its payload unshown).
 
-The `chief-of-staff` profile has studio too, as it has run and tickets: `../default/studio/daemon.ts`, and its UI
-through `chief-of-staff/studio`, a symlink to this folder.
+The `lead` profile has studio too, as it has run and tickets: `../default/studio/daemon.ts`, and its UI through
+`lead/studio`, a symlink to this folder.
 
 ## Not yet
 
