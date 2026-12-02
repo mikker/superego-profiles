@@ -594,11 +594,13 @@ function SendDialog({ machine, thread, canvas, onClose, onSent }: {
 
 const STYLES = `
 .studio {
-  --studio-paper: color-mix(in oklab, var(--superego-bg) 90%, #e9d9b8);
-  --studio-card: var(--superego-raised, var(--superego-bg));
-  --studio-sticky: color-mix(in oklab, #f9dc6a 62%, var(--superego-bg));
-  --studio-orange: #e5873a;
-  --studio-line: color-mix(in oklab, var(--superego-muted) 55%, transparent);
+  /* All from the theme: the canvas a well (as code and tool output are), what's on it raised off it, marks and what's
+     chosen in its accent, sticky notes in its yellow's hue (the terminal's, as its ochre machine colour is), light or dark as it is. */
+  --studio-paper: var(--superego-surface);
+  --studio-card: var(--superego-raised);
+  --studio-sticky: light-dark(oklch(from var(--superego-machine-7) .93 .1 h), oklch(from var(--superego-machine-7) .4 .07 h));
+  --studio-mark: var(--superego-accent);
+  --studio-line: color-mix(in oklab, var(--superego-faint) 60%, transparent);
   position: relative; flex: 1; min-height: 0; height: 100%; overflow: hidden; outline: none;
   background: var(--studio-paper); font-family: var(--superego-font); color: var(--superego-text); user-select: none;
   touch-action: none;
@@ -613,15 +615,15 @@ const STYLES = `
 .studio__links { color: var(--studio-line); }
 .studio__links path { fill: none; stroke: var(--studio-line); stroke-width: 1.25; }
 .studio__ink { z-index: 3; }
-.studio-ink { fill: none; stroke: var(--studio-orange); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
+.studio-ink { fill: none; stroke: var(--studio-mark); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
 .studio-ink.is-sent { opacity: .7; }
 .studio-ink.is-resolved { opacity: .35; }
-.studio-ink.is-selected { stroke-width: 5; opacity: 1; filter: drop-shadow(0 0 3px color-mix(in oklab, var(--studio-orange) 60%, transparent)); }
+.studio-ink.is-selected { stroke-width: 5; opacity: 1; filter: drop-shadow(0 0 3px color-mix(in oklab, var(--studio-mark) 60%, transparent)); }
 
 .studio-round__title { display: flex; gap: 10px; align-items: baseline; font-size: 13px; white-space: nowrap; color: var(--superego-muted); }
 .studio-round__title b { color: var(--superego-text); font-weight: 600; }
 .studio-card { box-sizing: border-box; padding: 12px 14px; border-radius: 10px; background: var(--studio-card);
-  border: 1px solid var(--superego-border); box-shadow: 0 1px 2px rgb(0 0 0 / .04); font-size: 13px; line-height: 1.45; }
+  box-shadow: var(--superego-card-edge); font-size: 13px; line-height: 1.45; }
 .studio-card__who { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--superego-muted); margin-bottom: 4px; }
 .studio-card p { margin: 0 0 6px; }
 .studio-card ol, .studio-card ul { margin: 2px 0 6px; padding-left: 20px; }
@@ -631,15 +633,15 @@ const STYLES = `
 .studio-sticky.is-ask { font-size: 14px; }
 .studio-sticky.is-note { width: 190px; z-index: 4; }
 .studio-sticky.is-note.is-resolved { opacity: .85; }
-.studio-sticky.is-selected { outline: 2px solid var(--studio-orange); outline-offset: 2px; }
+.studio-sticky.is-selected { outline: 2px solid var(--studio-mark); outline-offset: 2px; }
 .studio-sticky__check { position: absolute; top: 7px; right: 7px; color: color-mix(in oklab, var(--superego-text) 60%, transparent); }
 .studio-sticky__reply { margin-top: 8px; padding-top: 6px; border-top: 1px solid color-mix(in oklab, var(--superego-text) 12%, transparent);
   font-size: 12px; color: color-mix(in oklab, var(--superego-text) 70%, transparent); }
 .studio-sticky__sent { margin-top: 6px; font-size: 11px; color: color-mix(in oklab, var(--superego-text) 50%, transparent); }
 .studio-sticky__field { display: block; width: 100%; box-sizing: border-box; border: 0; padding: 0; margin: 0; resize: none; outline: none;
   background: transparent; font: inherit; color: inherit; min-height: 56px; }
-.studio-badge { position: absolute; top: -9px; left: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--studio-orange);
-  color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; z-index: 1; }
+.studio-badge { position: absolute; top: -9px; left: -9px; width: 18px; height: 18px; border-radius: 50%; background: var(--studio-mark);
+  color: var(--superego-accent-text); font-size: 11px; font-weight: 700; display: grid; place-items: center; z-index: 1; }
 .studio-tag { z-index: 4; pointer-events: none; }
 .studio-tag__note { position: absolute; left: 14px; top: -10px; white-space: nowrap; font-size: 12px; padding: 4px 8px; border-radius: 3px;
   background: var(--studio-sticky); box-shadow: 0 4px 10px -5px rgb(0 0 0 / .3); }
@@ -658,8 +660,8 @@ const STYLES = `
 .studio-frame__live > * { width: 100%; height: 100%; }
 .studio-frame__none { display: grid; place-items: center; height: 100%; padding: 16px; box-sizing: border-box; text-align: center;
   font-size: 12px; color: var(--superego-muted); }
-.studio-frame.is-chosen .studio-frame__head, .studio-frame.is-chosen .studio-frame__body { border-color: var(--studio-orange); }
-.studio-frame.is-chosen { border-radius: 10px; box-shadow: 0 0 0 3px color-mix(in oklab, var(--studio-orange) 22%, transparent); }
+.studio-frame.is-chosen .studio-frame__head, .studio-frame.is-chosen .studio-frame__body { border-color: var(--studio-mark); }
+.studio-frame.is-chosen { border-radius: 10px; box-shadow: 0 0 0 3px color-mix(in oklab, var(--studio-mark) 22%, transparent); }
 .studio-frame.is-dropped { opacity: .45; }
 .studio-frame figcaption { margin-top: 8px; font-size: 12px; color: var(--superego-muted); }
 .studio-frame figcaption b { color: var(--superego-text); font-weight: 600; margin-right: 6px; }
@@ -673,21 +675,20 @@ const STYLES = `
 
 .studio__empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--superego-muted); font-size: 13px; pointer-events: none; }
 .studio__head { position: absolute; left: 12px; top: 12px; display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px;
-  border-radius: 10px; background: var(--studio-card); border: 1px solid var(--superego-border); font-size: 13px;
-  box-shadow: 0 4px 14px -8px rgb(0 0 0 / .25); }
+  border-radius: 10px; background: var(--studio-card); box-shadow: var(--superego-shadow-float, var(--superego-card-edge)); font-size: 13px; }
 .studio__head span { color: var(--superego-muted); }
 .studio__toast { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); padding: 7px 12px; border-radius: 8px; font-size: 12.5px;
   background: color-mix(in oklab, var(--superego-text) 88%, transparent); color: var(--superego-bg); z-index: 10; max-width: 70%; }
 .studio__tools { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 4px;
-  border-radius: 10px; background: var(--studio-card); border: 1px solid var(--superego-border); box-shadow: 0 4px 14px -8px rgb(0 0 0 / .25); }
+  border-radius: 10px; background: var(--studio-card); box-shadow: var(--superego-shadow-float, var(--superego-card-edge)); }
 .studio__tools button { all: unset; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--superego-muted); }
 .studio__tools button:hover { background: var(--superego-hover); color: var(--superego-text); }
-.studio__tools button.is-on { background: color-mix(in oklab, var(--studio-orange) 18%, transparent); color: var(--superego-text); }
+.studio__tools button.is-on { background: color-mix(in oklab, var(--studio-mark) 18%, transparent); color: var(--superego-text); }
 .studio__corner { position: absolute; right: 14px; bottom: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .studio__mini { display: block; border-radius: 10px; background: var(--studio-card); border: 1px solid var(--superego-border); padding: 6px; }
 .studio__mini rect { fill: color-mix(in oklab, var(--superego-muted) 30%, transparent); }
 .studio__mini rect.is-frame { fill: color-mix(in oklab, var(--superego-muted) 55%, transparent); }
-.studio__mini rect.is-chosen { fill: var(--studio-orange); }
+.studio__mini rect.is-chosen { fill: var(--studio-mark); }
 .studio__mini rect.is-dropped { fill: color-mix(in oklab, var(--superego-muted) 20%, transparent); }
 .studio__mini rect.is-sticky { fill: var(--studio-sticky); }
 .studio__mini rect.is-view { fill: none; stroke: var(--superego-text); stroke-width: 1; }
@@ -713,7 +714,7 @@ const STYLES = `
 .studio-send__text { margin: 0; padding: 12px 14px; border-radius: 8px; background: var(--superego-hover); font-family: var(--superego-mono);
   font-size: 12px; line-height: 1.55; white-space: pre-wrap; max-height: 50vh; overflow: auto; }
 .studio-send__foot { margin-right: auto; font-size: 12.5px; color: var(--superego-muted); }
-.studio-tabnote { font-variant-numeric: tabular-nums; color: var(--studio-orange, #e5873a); }
+.studio-tabnote { font-variant-numeric: tabular-nums; color: var(--superego-accent); }
 `
 
 export default defineUiExtension({

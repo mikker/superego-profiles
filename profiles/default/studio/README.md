@@ -37,6 +37,8 @@ of its own at the frame's viewport and scheme, under the thread's page rules (lo
 agent use), and gives back a PNG. With no app open, a frame says so ("No Superego app is open…") and can be captured
 again from the canvas.
 
+**Colours** are the theme's: the canvas is a well (`--superego-surface`), cards and frames are raised off it, marks and chosen frames take the accent, and sticky notes take the hue of the theme's yellow (`--superego-machine-7`). The picture a send attaches keeps fixed colours, as it's for the agent.
+
 **The picture** is drawn in the window (a 2D canvas): the daemon has none. Where the window can't draw one, the message
 goes without it and says nothing of one.
 
