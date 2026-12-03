@@ -167,7 +167,7 @@ describe('the header pill', () => {
   })
 })
 
-// The window loads a profile's UI from inside that profile's folder only: chief-of-staff lists tickets' UI through
+// The window loads a profile's UI from inside that profile's folder only: lead lists tickets' UI through
 // ./tickets, a symlink to this folder. Check every profile that lists it serves it, and what it imports.
 describe('the profiles that list tickets', () => {
   it('serve its UI, and every module it imports, as the window loads them', async () => {
@@ -197,6 +197,6 @@ describe('the profiles that list tickets', () => {
         for (const [, spec] of module.code.matchAll(/(?:from|import)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push({ dir: entry.dir, path: normalize(join(dirname(module.path), spec!)) })
       }
     }
-    expect(listing.sort()).toEqual(['chief-of-staff', 'default'])
+    expect(listing.sort()).toEqual(['default', 'lead'])
   })
 })
