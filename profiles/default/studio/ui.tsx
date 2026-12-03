@@ -668,6 +668,8 @@ const STYLES = `
 .studio-frame__switch { position: absolute; top: -34px; left: 50%; transform: translateX(-50%); display: none; gap: 2px; padding: 3px;
   border-radius: 8px; background: var(--studio-card); border: 1px solid var(--superego-border); white-space: nowrap; z-index: 5; }
 .studio-frame:hover .studio-frame__switch, .studio-frame.is-live .studio-frame__switch { display: flex; }
+/* A bridge over the gap down to the frame, so the pointer keeps the frame hovered on its way up to the switch. */
+.studio-frame__switch::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 10px; }
 .studio-frame__switch button { all: unset; display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 5px;
   font-size: 12px; color: var(--superego-muted); }
 .studio-frame__switch button:hover { background: var(--superego-hover); color: var(--superego-text); }
