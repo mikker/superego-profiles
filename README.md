@@ -4,8 +4,8 @@ Mikkel's [Superego](https://github.com/mikker/superego) profiles.
 
 | Profile | What it is |
 | --- | --- |
-| `default` | The everyday agent, with `run` for a folder's dev command (⌃R, on Superego's Processes), the `tickets` pane for its tk tickets, `studio` (a spike: an iteration canvas of rounds and captured frames to mark up and send back), and the Sentry and Paraframe MCP servers. |
-| `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with run, tickets, studio and Sentry on top. |
+| `default` | The everyday agent, with `run` for a folder's dev command (⌃R, on Superego's Processes), the `tickets` pane for its tk tickets and the Sentry and Paraframe MCP servers. |
+| `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with run, tickets and Sentry on top. |
 | `obsidian` | Works in an Obsidian vault, with note and graph panes, and a Vault space (rail) listing the vault set in Settings → Obsidian vault. Global: threads not started in a vault start in that one. |
 | `email` | Your Fastmail: a mail pane (Snailblaze's triage and rendering) and tools for the agent to read, triage and write email. Set the token in Settings → Email. |
 
