@@ -8,8 +8,10 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { callTools, say, testDaemon, type TestDaemon } from 'superego/testing'
 import { defineDaemonExtension, type ThreadInfo } from 'superego'
 import type { Graph, NoteEntry, NoteInfo, VaultList } from './shared.ts'
+import vaultExtension from './daemon.ts'
 
-const profile = new URL('.', import.meta.url).pathname
+/** The obsidian profile, as profiles/obsidian has it: the threads the vault's starting hook moves. */
+const obsidian = { 'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ load: ['vault'] })\n` }
 const NOTES: Record<string, string> = {
   'Home.md': '# Home\nSee [[Projects/Alpha|alpha]] and [[Beta]].\n',
   'Projects/Alpha.md': '---\naliases: [A1]\n---\n# Alpha\nThe alpha project. More in [[Beta#Notes]].\n',
@@ -38,7 +40,7 @@ const answered = (transcript: string, text: string) => transcript.includes(JSON.
 
 it('searches notes, title matches first, and finds backlinks by path, name and alias', async () => {
   daemon = await testDaemon({
-    profile,
+    extensions: [vaultExtension],
     model: [
       callTools(
         { name: 'search_notes', args: { query: 'alpha' } },
@@ -66,10 +68,8 @@ it('searches notes, title matches first, and finds backlinks by path, name and a
 })
 
 it('gives the panes the graph, and a note with its backlinks and the line of a heading', async () => {
-  daemon = await testDaemon({ profile })
+  daemon = await testDaemon({ extensions: [vaultExtension] })
   const thread = await daemon.thread(undefined, { cwd: vault })
-  // No turn yet: its profile loads now, as a window listing the thread would have it.
-  await daemon.reload()
   const graph = await daemon.call<Graph>('vault.graph', { thread: thread.id })
   expect(graph.nodes.map((n) => n.id).sort()).toEqual(['Beta.md', 'Daily/2026-01-01.md', 'Home.md', 'Projects/Alpha.md'])
   expect(graph.edges).toHaveLength(4)
@@ -87,7 +87,7 @@ async function elsewhere(files: Record<string, string> = { 'README.md': '# Elsew
 }
 
 it('refuses a vault setting that is not a folder, and takes one that is', async () => {
-  daemon = await testDaemon({ profile })
+  daemon = await testDaemon({ extensions: [vaultExtension] })
   await expect(daemon.dispatch('settings.set', { key: 'vault.path', value: join(vault, 'nope') })).rejects.toThrow(/no folder/)
   await expect(daemon.dispatch('settings.set', { key: 'vault.path', value: 'relative/vault' })).rejects.toThrow(/full path/)
   await daemon.dispatch('settings.set', { key: 'vault.path', value: vault })
@@ -100,14 +100,14 @@ it('starts threads outside a vault in the one set, and leaves those in a vault w
   await mkdir(join(ownVault, '.obsidian'))
   try {
     // Named as it is (not `default`, which threads with no profile asked for would run).
-    daemon = await testDaemon({ profile, profileName: 'obsidian', model: [callTools({ name: 'search_notes', args: { query: 'alpha', limit: 1 } }), say('Done.')] })
+    daemon = await testDaemon({ extensions: [vaultExtension], profile: obsidian, profileName: 'obsidian', model: [callTools({ name: 'search_notes', args: { query: 'alpha', limit: 1 } }), say('Done.')] })
     await daemon.dispatch('settings.set', { key: 'vault.path', value: vault })
     const moved = await daemon.thread('Find alpha', { cwd: other })
     expect(moved.cwd).toBe(vault)
     expect(answered(await daemon.transcript(moved.id), 'Projects/Alpha.md — # Alpha')).toBe(true)
     const kept = await daemon.thread(undefined, { cwd: ownVault })
     expect(kept.cwd).toBe(ownVault)
-    // The profile is global, but its hook is its own threads': one without it stays put.
+    // Installed, its hook is in every thread, but moves only obsidian's: one without it stays put.
     const plain = await daemon.call<ThreadInfo>('thread.start', { cwd: other, profile: null })
     expect(plain.cwd).toBe(other)
   } finally {
@@ -120,7 +120,7 @@ it('falls back to the vault set for a thread whose folder is not a vault, and wo
   const other = await elsewhere()
   try {
     daemon = await testDaemon({
-      profile,
+      extensions: [vaultExtension],
       model: [
         callTools({ name: 'search_notes', args: { query: 'alpha' } }), say('Before.'),
         callTools({ name: 'search_notes', args: { query: 'alpha', limit: 1 } }, { name: 'backlinks', args: { note: 'Beta' } }), say('After.'),
@@ -144,7 +144,7 @@ it('falls back to the vault set for a thread whose folder is not a vault, and wo
 })
 
 it('lists the vault set, newest first, and keeps the list current as notes change', async () => {
-  daemon = await testDaemon({ profile })
+  daemon = await testDaemon({ extensions: [vaultExtension] })
   const list = await daemon.watch<VaultList>('vault.list')
   await list.until((v) => v.root === null, 'no vault yet')
   await expect(daemon.call('vault.note', { path: 'Beta' })).rejects.toThrow(/No vault is set/)
@@ -204,7 +204,7 @@ const asker = defineDaemonExtension({
 })
 
 it('offers notes to @note: as typed, and names a @note mention to the agent: which note, and where to read it', async () => {
-  daemon = await testDaemon({ profile, extensions: [asker] })
+  daemon = await testDaemon({ extensions: [vaultExtension, asker] })
   const inVault = await daemon.thread(undefined, { cwd: vault })
   const found = (query: string) => daemon!.call<NoteEntry[]>('vault.notes', { thread: inVault.id, query })
   expect((await found('alpha')).map((n) => n.path)).toEqual(['Projects/Alpha.md'])

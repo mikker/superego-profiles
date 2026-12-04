@@ -4,10 +4,12 @@
 import { afterEach, expect, it } from 'vitest'
 import { callTool, daemonMachine, mountUi, say, testDaemon, testThread, type TestDaemon, type TestWindow } from 'superego/testing'
 import ui from './ui.tsx'
+import email from './daemon.ts'
 import { startFakeJmap, TOKEN, type FakeJmap } from './fake-jmap.ts'
 import { PENDING, STATE, type EmailState, type PendingSend } from './shared.ts'
 
-const profile = new URL('..', import.meta.url).pathname
+/** The email profile, as profiles/email has it: what threads started from the space, and `profile: 'email'`, run. */
+const profile = { 'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ load: ['email'] })\n` }
 let daemon: TestDaemon | undefined
 let server: FakeJmap | undefined
 let shown: TestWindow | undefined
@@ -15,7 +17,7 @@ afterEach(async () => { await shown?.unmount(); await daemon?.close(); await ser
 
 async function start(model: NonNullable<Parameters<typeof testDaemon>[0]>['model'] = [say('ok')], token = true) {
   server = await startFakeJmap()
-  daemon = await testDaemon({ profile, profileName: 'email', model })
+  daemon = await testDaemon({ extensions: [email], profile, profileName: 'email', model })
   const thread = await daemon.thread()
   await daemon.reload()
   await daemon.dispatch('settings.set', { key: 'email.sessionUrl', value: server.url })
@@ -23,7 +25,7 @@ async function start(model: NonNullable<Parameters<typeof testDaemon>[0]>['model
     await daemon.setSecret('email.token', TOKEN)
     await (await daemon.watch<EmailState>(STATE)).until((s) => s?.state === 'ready', 'connected')
   }
-  shown = await mountUi({ machines: [daemonMachine(daemon)], profile: { extensions: [ui], global: true } })
+  shown = await mountUi({ machines: [daemonMachine(daemon)], extensions: [ui] })
   return thread
 }
 

@@ -1,12 +1,12 @@
 // image-compression, tested as it runs: a screenshot-sized PNG attached to a message, in a real daemon, and what the
 // model is sent of it (seen by a spy hooked after it): as it is while the setting is off, a smaller copy once it's on,
-// the transcript keeping the original. Run with `superego extension test image-compression --user`.
-import { readFileSync } from 'node:fs'
+// the transcript keeping the original. Run with `superego extension test` in this folder.
 import { deflateSync } from 'node:zlib'
 import { afterEach, expect, it } from 'vitest'
+import { defineDaemonExtension, defineExtension, GenerationTask, hook } from 'superego'
 import { testDaemon, type TestDaemon } from 'superego/testing'
+import imageCompression from './daemon.ts'
 
-const here = new URL('.', import.meta.url).pathname
 let daemon: TestDaemon | undefined
 afterEach(async () => { await daemon?.close() })
 
@@ -36,28 +36,21 @@ function png(width: number, height: number) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(Buffer.concat(rows))), chunk('IEND', new Uint8Array())])
 }
 
-// After image-compression in the profile, so it sees what's sent: each image's type and size, by request.
-const SPY = `import { defineDaemonExtension, defineExtension, GenerationTask, hook } from 'superego'
-const seen = []
-export default defineDaemonExtension({
+// Set up after image-compression, so it sees what's sent: each image's type and size, by request.
+const seen: { mimeType: string; kb: number }[][] = []
+const spy = defineDaemonExtension({
   name: 'spy', version: '1.0.0', api: '^5.12',
   setup(superego) {
     superego.method('spy.seen', () => seen)
     superego.agent(defineExtension({ name: 'spy', hooks: [hook(GenerationTask, { beforeRequest({ messages }) {
-      seen.push(messages.flatMap((m) => typeof m.content === 'string' ? [] : m.content.filter((b) => b.type === 'image').map((b) => ({ mimeType: b.mimeType, kb: Math.round(b.data.length / 1024) }))))
+      seen.push(messages.flatMap((m) => typeof m.content === 'string' ? [] : m.content.flatMap((b) => b.type === 'image' ? [{ mimeType: b.mimeType, kb: Math.round(b.data.length / 1024) }] : [])))
       return undefined
     } })] }))
   },
 })
-`
-const profile = {
-  'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ extensions: ['./image-compression/daemon.ts', './spy.ts'] })\n`,
-  'image-compression/daemon.ts': readFileSync(`${here}daemon.ts`, 'utf8'),
-  'spy.ts': SPY,
-}
 
 it('sends large images as they are while off, and as smaller copies once on, keeping the originals', async () => {
-  daemon = await testDaemon({ profile, model: 'echo' })
+  daemon = await testDaemon({ extensions: [imageCompression, spy], model: 'echo' })
   const bytes = png(1200, 800)
   const shot = bytes.toString('base64')
   expect(shot.length).toBeGreaterThan(1024 * 1024)

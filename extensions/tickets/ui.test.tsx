@@ -1,15 +1,18 @@
 // @vitest-environment happy-dom
 // tickets' UI half over a real daemon: the pane lists, filters, searches and shows tickets, follows the folder as it
 // changes, and the header pill counts what's open and opens the pane.
-import { cp, mkdtemp, mkdir, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, normalize } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mountUi, testDaemon, type TestDaemon, type TestWindow } from 'superego/testing'
+import tickets from './daemon.ts'
 import ui from './ui.tsx'
 import { PANE, STATE, type FolderState } from './shared.ts'
 
-const profile = new URL('..', import.meta.url).pathname
+const here = new URL('.', import.meta.url).pathname
+/** The installed UIs the window loads (`extensions.uis`): each a ref to its extension's folder. */
+type InstalledUi = { scope: 'user'; name: string; dir: string; source?: string; extension: true }
 
 let daemon: TestDaemon | undefined
 let window: TestWindow | undefined
@@ -40,9 +43,9 @@ async function project(files: Record<string, string>) {
 }
 
 async function open(root: string) {
-  daemon = await testDaemon({ profile })
+  daemon = await testDaemon({ extensions: [tickets] })
   const thread = await daemon.thread(undefined, { cwd: root })
-  window = await mountUi({ machines: [daemon], profile: { ref: thread.profile!, extensions: [ui] }, select: { thread: thread.id } })
+  window = await mountUi({ machines: [daemon], extensions: [ui], select: { thread: thread.id } })
   return { daemon, window, thread }
 }
 
@@ -112,10 +115,10 @@ describe('the pane', () => {
 
   it("puts the ticket shown in the composer from the pane's @", async () => {
     const root = await project(TICKETS)
-    daemon = await testDaemon({ profile })
+    daemon = await testDaemon({ extensions: [tickets] })
     const thread = await daemon.thread(undefined, { cwd: root })
     await daemon.dispatch('pane.open', { thread: thread.id, kind: PANE, params: { id: 't-4' } })
-    window = await mountUi({ window: true, machines: [daemon], profile: { ref: thread.profile!, extensions: [ui] }, select: { thread: thread.id } })
+    window = await mountUi({ window: true, machines: [daemon], extensions: [ui], select: { thread: thread.id } })
     const button = () => document.querySelector<HTMLElement>('.panes__mention')
     await window.until(() => button()?.getAttribute('aria-label') === 'Add Settings epic to message', "the pane's @")
     await window.window!.click('.panes__mention')
@@ -167,36 +170,32 @@ describe('the header pill', () => {
   })
 })
 
-// The window loads a profile's UI from inside that profile's folder only: lead lists tickets' UI through
-// ./tickets, a symlink to this folder. Check every profile that lists it serves it, and what it imports.
-describe('the profiles that list tickets', () => {
-  it('serve its UI, and every module it imports, as the window loads them', async () => {
-    const root = dirname(profile)
-    const dataDir = await mkdtemp(join(tmpdir(), 'tickets-profiles-'))
+// Installed, the window loads its UI from its own folder only: as a source's extensions/tickets (here copied into
+// user-extensions, as ~/.superego's), its ui.tsx and every module that imports are served, none from outside it.
+describe('installed', () => {
+  it('serves its UI, and every module it imports, as the window loads them', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'tickets-installed-'))
     folders.push(dataDir)
-    await cp(root, join(dataDir, 'profiles'), { recursive: true, verbatimSymlinks: true, filter: (src) => !/(^|\/)node_modules$/.test(src) })
-    daemon = await testDaemon({ dataDir, profile: join(dataDir, 'profiles', 'default') })
-    const listing: string[] = []
-    for (const name of await readdir(join(dataDir, 'profiles'))) {
-      const ref = { scope: 'user', name, dir: join(dataDir, 'profiles', name) }
-      const text = await readFile(join(ref.dir, 'profile.ts'), 'utf8').catch(() => '')
-      if (!/tickets\/(ui|daemon)\.tsx?/.test(text)) continue
-      listing.push(name)
-      // Each entry is a module in its own profile's folder (this one's, or one it extends).
-      const { entries } = await daemon.call<{ entries: { dir: string; path: string }[] }>('profile.ui', ref)
-      expect(entries.some((e) => /tickets\/ui\.tsx$/.test(e.path)), `${name} lists tickets' UI`).toBe(true)
-      const queue = [...entries]
-      const seen = new Set<string>()
-      while (queue.length) {
-        const entry = queue.shift()!
-        const key = `${entry.dir}:${entry.path}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        const module = await daemon.call<{ path: string; code: string }>('profile.module', { ...ref, path: entry.path, from: entry.dir })
-          .catch((error: Error) => { throw new Error(`${name}: ${entry.path}: ${error.message}`) })
-        for (const [, spec] of module.code.matchAll(/(?:from|import)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push({ dir: entry.dir, path: normalize(join(dirname(module.path), spec!)) })
-      }
+    await cp(here, join(dataDir, 'user-extensions', 'tickets'), { recursive: true, filter: (src) => !/(^|\/)node_modules$/.test(src) })
+    daemon = await testDaemon({ dataDir })
+    await daemon.thread()
+    const uis = await daemon.watch<InstalledUi[]>('extensions.uis')
+    const [ref] = await uis.until((refs) => refs.some((r) => r.name === 'tickets'), 'its UI offered').then((refs) => refs.filter((r) => r.name === 'tickets'))
+    expect(ref).toMatchObject({ extension: true, dir: join(dataDir, 'user-extensions', 'tickets') })
+    const { entries } = await daemon.call<{ entries: { dir: string; path: string }[] }>('profile.ui', ref!)
+    expect(entries.map((e) => e.path)).toEqual(['ui.tsx'])
+    const queue = [...entries]
+    const seen = new Set<string>()
+    while (queue.length) {
+      const entry = queue.shift()!
+      const key = `${entry.dir}:${entry.path}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const module = await daemon.call<{ path: string; code: string }>('profile.module', { ...ref!, path: entry.path, from: entry.dir })
+        .catch((error: Error) => { throw new Error(`${entry.path}: ${error.message}`) })
+      for (const [, spec] of module.code.matchAll(/(?:from|import)\s*['"](\.{1,2}\/[^'"]+)['"]/g)) queue.push({ dir: entry.dir, path: normalize(join(dirname(module.path), spec!)) })
     }
-    expect(listing.sort()).toEqual(['default', 'lead'])
+    expect(seen.size).toBeGreaterThan(1)
+    await uis.stop()
   })
 })

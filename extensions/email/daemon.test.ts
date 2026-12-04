@@ -3,17 +3,19 @@
 import { afterEach, expect, it } from 'vitest'
 import { defineDaemonExtension, type DaemonExtension } from 'superego'
 import { callTool, say, testDaemon, type TestDaemon } from 'superego/testing'
+import email from './daemon.ts'
 import { startFakeJmap, TOKEN, type FakeJmap } from './fake-jmap.ts'
 import { FIND, STATE, PENDING, type Detail, type Summary, type EmailState, type ListResult, type PendingSend } from './shared.ts'
 
-const profile = new URL('..', import.meta.url).pathname
+/** The email profile, as profiles/email has it: what threads started from the space, and `profile: 'email'`, run. */
+const profile = { 'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ load: ['email'] })\n` }
 let daemon: TestDaemon | undefined
 let server: FakeJmap | undefined
 afterEach(async () => { await daemon?.close(); await server?.close(); daemon = undefined; server = undefined })
 
 async function connected(model: NonNullable<Parameters<typeof testDaemon>[0]>['model'] = [say('ok')], extensions: DaemonExtension[] = []) {
   server = await startFakeJmap()
-  daemon = await testDaemon({ profile, profileName: 'email', model, extensions })
+  daemon = await testDaemon({ extensions: [email, ...extensions], profile, profileName: 'email', model })
   await daemon.thread()
   await daemon.reload()
   const state = await daemon.watch<EmailState>(STATE)

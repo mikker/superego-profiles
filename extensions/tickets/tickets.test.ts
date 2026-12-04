@@ -1,5 +1,5 @@
-// tickets, tested as it runs: parsing on its own, then a real daemon with this profile reading throwaway `.tickets`
-// folders, watching them change, and the agent's tools. Run with `superego extension test tickets` in this profile.
+// tickets, tested as it runs: parsing on its own, then a real daemon with it set up as installed, reading throwaway `.tickets`
+// folders, watching them change, and the agent's tools. Run with `superego extension test` in this folder.
 import { mkdtemp, mkdir, rm, writeFile, unlink, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +10,7 @@ import { findTicketsDir, TicketIndex } from './index.ts'
 import { formatRow, parseQuery, parseTicket, resolve, rowOf, search } from './tickets.ts'
 import { STATE, type FolderState, type ListResult, type ShowResult, type Ticket } from './shared.ts'
 
-const profile = new URL('..', import.meta.url).pathname
+import tickets from './daemon.ts'
 
 let daemon: TestDaemon | undefined
 const folders: string[] = []
@@ -171,10 +171,10 @@ describe('the daemon', () => {
       { id: 'd-2', title: 'Child', parent: 'd-1', deps: ['d-3'], links: ['d-9'] },
       { id: 'd-3', title: 'Done already', status: 'closed' },
     ])
-    daemon = await testDaemon({ profile })
+    daemon = await testDaemon({ extensions: [tickets] })
     const folder = join(root, 'sub')
     await mkdir(folder)
-    await daemon.thread(undefined, { cwd: folder })   // loads the profile
+    await daemon.thread(undefined, { cwd: folder })
     const state = await daemon.call<FolderState>('tickets.state', { folder })
     expect(state).toMatchObject({ dir: join(root, '.tickets'), counts: { open: 2, closed: 1, all: 3 } })
 
@@ -207,7 +207,7 @@ describe('the daemon', () => {
 
   it('settles a burst of changes into one read', async () => {
     const root = await project([{ id: 'e-1' }])
-    daemon = await testDaemon({ profile })
+    daemon = await testDaemon({ extensions: [tickets] })
     await daemon.thread(undefined, { cwd: root })
     await daemon.call('tickets.state', { folder: root })
     const live = await daemon.watch<FolderState>(STATE, { scope: root })
@@ -220,7 +220,7 @@ describe('the daemon', () => {
   it('finds a .tickets made later, and lets go of one removed', async () => {
     const root = await tempFolder()
     await mkdir(join(root, '.git'))
-    daemon = await testDaemon({ profile })
+    daemon = await testDaemon({ extensions: [tickets] })
     await daemon.thread(undefined, { cwd: root })
     expect(await daemon.call<FolderState>('tickets.state', { folder: root })).toMatchObject({ dir: null })
     await expect(daemon.call('tickets.list', { folder: root })).rejects.toThrow(/No \.tickets/)
@@ -234,7 +234,7 @@ describe('the daemon', () => {
 
   it('opens the pane on a ticket, and shows another in the same pane', async () => {
     const root = await project([{ id: 'g-1' }, { id: 'g-2' }])
-    daemon = await testDaemon({ profile })
+    daemon = await testDaemon({ extensions: [tickets] })
     const thread = await daemon.thread(undefined, { cwd: root })
     const panes = async () => {
       const list = await daemon!.call<{ id: string; panes?: { kind: string; params?: { id?: string } }[] }[]>('thread.list', {})
@@ -256,7 +256,7 @@ describe('the agent', () => {
       { id: 'h-3', title: 'Old crash', status: 'closed' },
     ])
     daemon = await testDaemon({
-      profile,
+      extensions: [tickets],
       model: [
         callTool('tickets_search', { query: 'crash' }),
         callTool('tickets_search', { query: 'crash', status: 'all' }),
@@ -290,7 +290,7 @@ describe('the agent', () => {
         })
       },
     })
-    daemon = await testDaemon({ profile, extensions: [asker] })
+    daemon = await testDaemon({ extensions: [tickets, asker] })
     const thread = await daemon.thread(undefined, { cwd: root })
     const said = (id: string) => daemon!.call<string>('asker.ticket', { thread: thread.id, id })
     expect(await said('h-1')).toBe('tk ticket: "Crash on launch", open bug, priority 0. Read it with tickets_show (id: "h-1").')
@@ -301,7 +301,7 @@ describe('the agent', () => {
   it('has no ticket tools where there are no tickets', async () => {
     const root = await tempFolder()
     await mkdir(join(root, '.git'))
-    daemon = await testDaemon({ profile, model: [callTool('tickets_search', {}), say('ok')] })
+    daemon = await testDaemon({ extensions: [tickets], model: [callTool('tickets_search', {}), say('ok')] })
     const thread = await daemon.thread('Anything?', { cwd: root })
     const [call] = await daemon.toolCalls(thread)
     expect(call?.result?.isError).toBe(true)

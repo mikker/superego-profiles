@@ -1,5 +1,5 @@
 // vault's UI half in a window over a fake machine: the Vault space (no vault set, the notes listed, one picked and
-// shown), the list's filter, and how far the global profile's links and note pane reach into other profiles' threads.
+// shown), the list's filter, and how far its links and note pane, installed and so in every thread, reach into other profiles' threads.
 import { afterEach, expect, it } from 'vitest'
 import { fakeMachine, mountUi, testThread, type TestWindow } from 'superego/testing'
 import type { NoteEntry, NoteInfo, VaultList } from './shared.ts'
@@ -11,6 +11,9 @@ const NOTES: NoteEntry[] = [
   { path: 'Projects/Alpha.md', title: 'Alpha', folder: 'Projects', at: Date.now() - 3 * 3600_000 },
   { path: 'Daily/2026-01-01.md', title: '2026-01-01', folder: 'Daily', at: Date.now() - 9 * 86400_000 },
 ]
+
+/** The obsidian profile, whose threads the vault's links and notes are for. */
+const OBSIDIAN = { scope: 'user' as const, name: 'obsidian', dir: '/profiles/obsidian' }
 
 let window: TestWindow | undefined
 afterEach(async () => {
@@ -33,7 +36,7 @@ function machineWith(list: VaultList | null) {
 
 it('says when no vault is set, or the one set is gone', async () => {
   const machine = machineWith({ root: null, notes: [] })
-  window = await mountUi({ machines: [machine], profile: { extensions: [ui], global: true } })
+  window = await mountUi({ machines: [machine], extensions: [ui] })
   const space = await window.render({ space: { kind: 'vault.home', params: {} } })
   await window.until(() => space.text().includes('No vault is set.'))
   expect(space.text()).toContain('Choose the vault in Settings')
@@ -43,7 +46,7 @@ it('says when no vault is set, or the one set is gone', async () => {
 
 it('lists the notes as the daemon has them, and shows the one picked', async () => {
   const machine = machineWith({ root: '/vault', warning: '/vault has no .obsidian folder: it may not be an Obsidian vault', notes: NOTES })
-  window = await mountUi({ machines: [machine], profile: { extensions: [ui], global: true } })
+  window = await mountUi({ machines: [machine], extensions: [ui] })
   const space = await window.render({ space: { kind: 'vault.home', params: {} } })
   await window.until(() => space.text().includes('Alpha'))
   const rows = [...space.container.querySelectorAll('.vault-space__title')].map((row) => row.textContent)
@@ -70,10 +73,10 @@ it('filters by every word of the filter, in the path', () => {
   expect(matching(NOTES, 'daily alpha')).toEqual([])
 })
 
-it("claims [[wikilinks]] and shows notes only in its own threads (and spaces), though it's global", async () => {
+it("claims [[wikilinks]] and shows notes only in its own threads (and spaces), though it's installed", async () => {
   const machine = machineWith({ root: '/vault', notes: NOTES })
-  window = await mountUi({ machines: [machine], profile: { extensions: [ui], global: true } })
-  const mine = testThread({ id: 't1', cwd: '/vault' })
+  window = await mountUi({ machines: [machine], extensions: [ui] })
+  const mine = testThread({ id: 't1', cwd: '/vault', profile: OBSIDIAN })
   const other = testThread({ id: 't2', profile: { scope: 'user', name: 'default', dir: '/profiles/default' } })
   expect(window.linkHandler('wikilink:Alpha#Notes', 'link', { thread: mine })?.target?.('wikilink:Alpha#Notes', 'link')).toBe('Alpha › Notes')
   expect(window.linkHandler('wikilink:Alpha', 'link')?.scheme).toBe('wikilink')
@@ -87,9 +90,9 @@ it("claims [[wikilinks]] and shows notes only in its own threads (and spaces), t
 })
 
 it("puts the note shown in the composer from the pane's @, as @note:", async () => {
-  const thread = testThread({ id: 't1', cwd: '/vault', profile: { scope: 'user', name: 'obsidian', dir: '/profiles/obsidian' }, panes: [{ id: 'p1', kind: 'note', params: { path: 'Projects/Alpha.md' } }] })
+  const thread = testThread({ id: 't1', cwd: '/vault', profile: OBSIDIAN, panes: [{ id: 'p1', kind: 'note', params: { path: 'Projects/Alpha.md' } }] })
   const machine = fakeMachine({ extensions: [{ name: 'vault', version: '1.2.0' }], threads: [thread], values: { 'vault.list': { root: '/vault', notes: NOTES } } })
-  window = await mountUi({ window: true, machines: [machine], profile: { extensions: [ui], global: true }, select: { thread: 't1' } })
+  window = await mountUi({ window: true, machines: [machine], extensions: [ui], select: { thread: 't1' } })
   const button = () => document.querySelector<HTMLElement>('.panes__mention')
   await window.until(() => button()?.getAttribute('aria-label') === 'Add Alpha to message')
   await window.window!.click('.panes__mention')

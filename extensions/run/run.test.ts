@@ -1,7 +1,7 @@
 // run against a real daemon, with a stand-in for Superego's Processes (what it's asked to do, recorded): the config
 // read, a folder's .superego/run.json defined as its `run` process (idle until ⌃R), started by run.restart, kept in
 // step with the file, the agent pointed at it, and a broken or missing config said.
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -113,10 +113,14 @@ describe('run', () => {
     expect((await runOf(daemon, folder))?.state).toBe('exited')
   })
 
-  it('loads with this profile', async () => {
+  it('loads installed, from its own folder', async () => {
     const folder = await folderWith({ command: 'npm run dev' })
-    daemon = await testDaemon({ profile: new URL('..', import.meta.url).pathname, extensions: [standIn().extension] })
-    await daemon.thread(undefined, { cwd: folder })   // loads the profile
+    // This folder as ~/.superego/user-extensions/run: set up as the app sets up an installed one.
+    const dataDir = await mkdtemp(join(tmpdir(), 'run-installed-'))
+    folders.push(dataDir)
+    await cp(new URL('.', import.meta.url).pathname, join(dataDir, 'user-extensions', 'run'), { recursive: true })
+    daemon = await testDaemon({ dataDir, extensions: [standIn().extension] })
+    await daemon.thread(undefined, { cwd: folder })
     await daemon.until(async () => (await runOf(daemon!, folder))?.command === 'npm run dev', 'defined')
   })
 
