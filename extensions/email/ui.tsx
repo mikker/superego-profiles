@@ -569,7 +569,7 @@ function EmailClient({ machine, params, section }: { machine: Machine; params: P
   const triage = state.prefs.mailboxes.map((ref) => findMailbox(state.mailboxes, ref)).filter((m): m is Mailbox => Boolean(m))
   const others = state.mailboxes.filter((m) => !triage.includes(m))
 
-  if (!has(machine, 'ext:email')) return <PaneMessage>Email isn't set up on {machine.label}: start a thread with the email profile there.</PaneMessage>
+  if (!has(machine, 'ext:email')) return <PaneMessage>Email isn't installed on {machine.label}, or it's switched off there.</PaneMessage>
   if (machine.state !== 'connected') return <PaneMessage>{machine.label} is offline.</PaneMessage>
   if (state.state === 'no-token') {
     return <PaneMessage>
@@ -816,7 +816,7 @@ type Stores = {
   shown: Store<{ machine: string; thread: string | null } | null>
 }
 
-/** The machine Email runs on: the one this global profile is on, as views are told; else the first with it. */
+/** The machine Email runs on: the first connected one that has it. */
 const emailMachine = (machines: Machine[]) => machines.find((m) => has(m, 'ext:email') && m.state === 'connected')
 
 function EmailRailButton({ open, show }: SidebarRailProps) {
@@ -832,7 +832,10 @@ function EmailRailButton({ open, show }: SidebarRailProps) {
   )
 }
 
-function EmailSidebar({ machine, stores }: ViewProps<'window'> & { stores: Stores }) {
+function EmailSidebar({ machine: given, stores }: ViewProps<'window'> & { stores: Stores }) {
+  // Installed, it's the app's: a window view isn't told a machine, so it finds the one Email runs on, as the rail does.
+  const found = emailMachine(useMachines())
+  const machine = given ?? found
   const state = useValue<EmailState>(machine, STATE) ?? NO_STATE
   const picked = stores.picked.use()
   const shown = stores.shown.use()

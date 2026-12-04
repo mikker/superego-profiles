@@ -149,7 +149,7 @@ export default defineDaemonExtension({
     // vault's. Installed, this is in every thread: only the obsidian profile's are moved.
     superego.thread({
       starting(draft) {
-        if (draft.profile?.name !== PROFILE || isVault(draft.cwd)) return
+        if (draft.profile?.ref.name !== PROFILE || isVault(draft.cwd)) return
         const root = configured()
         if (root && root !== draft.cwd) return { cwd: root }
       },
