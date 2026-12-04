@@ -1,9 +1,8 @@
+// The everyday agent. Its tools are installed extensions (../../extensions), in every thread whatever its profile: run,
+// tickets, image-compression, email, vault. This adds the MCP servers.
 import { defineProfile } from 'superego'
 
 export default defineProfile({
-  ui: ['./tickets/ui.tsx'],
-  // run: a folder's dev command (.superego/run.json), as a process of Superego's bundled Processes (⌃R).
-  extensions: ['./run/daemon.ts', './tickets/daemon.ts', './image-compression/daemon.ts'],
   description: 'default',
   mcpServers: ['sentry', 'paraframe'],
 })

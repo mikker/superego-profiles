@@ -8,7 +8,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { defineDaemonExtension, defineExtension, defineTool, int, obj, opt, RpcError, section, str } from 'superego'
-import { about, FIND, LIST, MENTION, SETTING, type Graph, type NoteEntry, type NoteInfo, type VaultList } from './shared.ts'
+import { about, FIND, LIST, MENTION, PROFILE, SETTING, type Graph, type NoteEntry, type NoteInfo, type VaultList } from './shared.ts'
 
 type Note = { path: string; title: string; folder: string; links: string[]; text: string; aliases: string[]; at: number }
 
@@ -145,10 +145,11 @@ export default defineDaemonExtension({
     const rootOfCall = (conversationId: number) => rootOf(superego.threads.of(conversationId)!)
     const notesOfCall = async (conversationId: number) => notesOf(await rootOfCall(conversationId))
 
-    // A thread that doesn't start in a vault starts in the one set, so its files, panes and AGENTS.md are the vault's.
+    // An obsidian thread that doesn't start in a vault starts in the one set, so its files, panes and AGENTS.md are the
+    // vault's. Installed, this is in every thread: only the obsidian profile's are moved.
     superego.thread({
       starting(draft) {
-        if (isVault(draft.cwd)) return
+        if (draft.profile?.name !== PROFILE || isVault(draft.cwd)) return
         const root = configured()
         if (root && root !== draft.cwd) return { cwd: root }
       },
