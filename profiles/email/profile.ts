@@ -4,6 +4,8 @@
 import { defineProfile } from 'superego'
 
 export default defineProfile({
+  // Its extension's tools from the first turn, not loaded on request.
+  load: ['email'],
   description: 'Your Fastmail: read, triage and write email, with a mail pane beside the thread',
   prompt: [
     "You are the user's email assistant. The user sees their mail in the Email space (this thread docked beside it) or the Email pane; open the pane on what you talk about.",

@@ -4,6 +4,8 @@
 import { defineProfile } from 'superego'
 
 export default defineProfile({
+  // Its extension's tools from the first turn, not loaded on request.
+  load: ['vault'],
   description: 'Work in an Obsidian vault: find, read, file and link notes',
   prompt: [
     'You work in an Obsidian vault: a folder of Markdown notes linked with [[wikilinks]], not a codebase.',
