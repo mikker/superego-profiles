@@ -11,7 +11,7 @@ and switched on or off in Settings → Extensions.
 | `run` | A folder's dev command (`.superego/run.json`), as a process of Superego's bundled Processes (⌃R). |
 | `tickets` | The `tickets` pane for a folder's tk tickets. |
 | `image-compression` | Compresses images. |
-| `email` | Your Fastmail: an Email space in the rail, a mail pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
+| `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
 | `vault` | An Obsidian vault: note and graph panes, and a Vault space (rail) listing the vault set in Settings → Obsidian vault. |
 
 | Profile | What it is |
@@ -19,7 +19,7 @@ and switched on or off in Settings → Extensions.
 | `default` | The everyday agent, with the Sentry and Paraframe MCP servers. |
 | `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with a line of mine and Sentry. |
 | `10er` | `default` plus 10er's production admin MCP server. |
-| `email` | An email assistant: the Email space's threads run it. |
+| `email` | An email assistant: its threads open on the Email pane. |
 | `obsidian` | Works in an Obsidian vault: the Vault space's threads run it; one not started in a vault starts in the one set. |
 
 ## Install

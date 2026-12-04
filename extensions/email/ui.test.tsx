@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The pane as the window draws it, over the daemon half and a fake Fastmail: setup, the list, a message in its
-// sandboxed frame, triage, and the card that asks before the agent sends.
+// sandboxed frame, triage, the card that asks before the agent sends, and the pane opening in the email profile's threads.
 import { afterEach, expect, it } from 'vitest'
 import { callTool, daemonMachine, mountUi, say, testDaemon, testThread, type TestDaemon, type TestWindow } from 'superego/testing'
 import ui from './ui.tsx'
@@ -8,7 +8,7 @@ import email from './daemon.ts'
 import { startFakeJmap, TOKEN, type FakeJmap } from './fake-jmap.ts'
 import { PENDING, STATE, type EmailState, type PendingSend } from './shared.ts'
 
-/** The email profile, as profiles/email has it: what threads started from the space, and `profile: 'email'`, run. */
+/** The email profile, as profiles/email has it: what `profile: 'email'` threads run. */
 const profile = { 'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ load: ['email'] })\n` }
 let daemon: TestDaemon | undefined
 let server: FakeJmap | undefined
@@ -148,20 +148,27 @@ it('shows the inbox count in the header', async () => {
   await shown!.until(() => header.text().includes('4/5'), 'the count')
 })
 
-it('has a section of its own: mailboxes in the sidebar pick what the Email space shows, and New message composes there', async () => {
-  await start()
-  const side = await shown!.render({ view: 'email.section', place: 'sidebar' })
-  await shown!.until(() => side.text().includes('Newsletters'), 'the mailboxes')
-  expect(side.text()).toContain('me@example.com')
-  await side.click('Archive')
-  await shown!.until(() => shown!.space()?.kind === 'email.inbox', 'the space open')
-  const space = await shown!.render({ space: { kind: 'email.inbox', params: {} } })
-  await shown!.until(() => space.find('.em-title')?.textContent === 'Archive', 'the archive in the space')
-  expect(space.find('.em-sidebar')).toBeNull()
-  await side.click('Inbox')
-  await shown!.until(() => space.text().includes('The Weekly Digest'), 'the inbox in the space')
-  await side.click('New message')
-  await shown!.until(() => Boolean(space.find('.em-compose')), 'the composer in the space')
+it('opens the Email pane as an email thread starts, and only in those', async () => {
+  const thread = await start()
+  expect((await daemon!.info(thread)).panes?.map((p) => p.kind)).toEqual(['email'])
+  const other = await daemon!.dispatch<{ id: string }>('thread.start', { cwd: thread.cwd, noProfile: true })
+  expect((await daemon!.info(other.id)).panes ?? []).toEqual([])
+})
+
+it('opens email: links in the Email pane of the thread they were followed in', async () => {
+  const thread = await start()
+  const link = shown!.linkHandler('email:m3', 'link', { thread: await daemon!.info(thread) })!
+  const follow = async () => link.open('email:m3', { machine: 'local', thread: await daemon!.info(thread), beside: false, kind: 'link' })
+  // Its pane, open since it started, shows the message: no second one.
+  expect(await follow()).toBeUndefined()
+  let panes = (await daemon!.info(thread)).panes!
+  expect(panes.map((p) => [p.kind, p.params])).toEqual([['email', { message: 'm3' }]])
+  expect((await daemon!.info(thread)).pane).toBe(panes[0]!.id)
+  // Closed, a link opens it again on the message.
+  await daemon!.dispatch('pane.close', { thread: thread.id, pane: panes[0]!.id })
+  expect(await follow()).toBeUndefined()
+  panes = (await daemon!.info(thread)).panes!
+  expect(panes.map((p) => [p.kind, p.params])).toEqual([['email', { message: 'm3' }]])
 })
 
 it('shows the inbox count in the header of Email threads only', async () => {

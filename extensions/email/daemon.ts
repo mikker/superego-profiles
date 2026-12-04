@@ -14,7 +14,7 @@ import { FASTMAIL_SESSION, Jmap, JmapError, type Entry } from './jmap.ts'
 import { htmlToText } from './text.ts'
 import {
   about, displayAddr, FIND, findMailbox, formatAddrs, forwardSubject, groupThreads, mailboxName, matchSender, NO_STATE, normalizeSender,
-  MENTION, parseAddrs, PENDING, replyBody, searchConditions, replySubject, roleMailbox, senderDomain, senderEmail, STATE, threadKey,
+  MENTION, PANE, parseAddrs, PENDING, PROFILE, replyBody, searchConditions, replySubject, roleMailbox, senderDomain, senderEmail, STATE, threadKey,
   type Attachment, type Detail, type DraftInput, type EmailState, type ListResult, type Mailbox, type MoveMode, type PendingSend,
   type Prefs, type Summary,
 } from './shared.ts'
@@ -500,7 +500,13 @@ export function emailExtension(options: EmailOptions = {}) {
           superego.invalidate()
         }
       }
-      superego.thread({ archived(thread) { pending.delete(thread.id) } })
+      superego.thread({
+        // The email profile's threads are for mail: each opens on the Email pane beside it.
+        async started(thread) {
+          if (thread.profile?.name === PROFILE) await superego.dispatch('pane.open', { thread: thread.id, kind: PANE })
+        },
+        archived(thread) { pending.delete(thread.id) },
+      })
 
       // The agent's tools.
 

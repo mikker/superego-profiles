@@ -12,15 +12,19 @@ Fastmail's JMAP API.
    It goes into Superego's secret store (the macOS Keychain; on Linux the Secret Service, else an encrypted file in
    `~/.superego`). No client, agent or `superego settings` ever sees it, and only you can set it.
    `FASTMAIL_API_TOKEN` in the daemon's environment works too. Needs Superego with extension API 5.8.
-3. Open the **Email** space from the rail, or start a thread with the **email** profile (`superego -P email`), whose
-   threads have the mail tools from their first turn, and open the **Email** pane: the envelope count in the thread's
-   header, the pane menu, or ⌘⇧E.
+3. Start a thread with the **email** profile (`superego -P email`): it opens on the **Email** pane, and has the mail
+   tools from its first turn. Pin it to keep it at hand; maximize the pane (⌘⇧↩) to read mail full size. In any
+   thread, the pane menu opens the pane too; in an email thread, so do ⌘⇧E and the envelope count in its header.
 
 It's an installed extension (this source's `extensions/email`): the daemon half connects as the daemon sets it up, then
 listens to Fastmail's push (its JMAP event source) and polls every few minutes on top. Other threads can load its tools
 on request.
 
 ## The pane
+
+It lays itself out by its width: the mailboxes beside the list from 1100px (narrower, behind the envelope button), the
+message beside the list from 760px (narrower, one at a time). `email:<id>` links open the message in the Email pane of
+the thread they're followed in, opening one if it has none.
 
 Mailboxes (your triage mailboxes on top; keys 1–9 go to them), the mailbox's threads newest first, and the message.
 Threads are grouped by conversation; ignored (flagged) threads are hidden from triage, as in Snailblaze, with a link to
@@ -82,7 +86,7 @@ server, not just Fastmail).
 
 `email/daemon.ts` (settings, state, push, methods, actions, tools, the send confirmation), `email/jmap.ts` (the JMAP
 client), `email/render.ts` (the message document), `email/markdown.ts` (Snailblaze's Markdown), `email/text.ts` (HTML as
-text for the agent), `email/shared.ts`, `email/ui.tsx` (pane, header count, the confirmation card, tool rows). Tests run
+text for the agent), `email/shared.ts`, `email/ui.tsx` (the pane, `email:` links, the header count, the confirmation card, tool rows). Tests run
 against `email/fake-jmap.ts`, a small JMAP server on localhost: `superego extension test` in this folder.
 
 See [NOTES.md](NOTES.md) for where Superego's extension API limits this, and what would make it better.

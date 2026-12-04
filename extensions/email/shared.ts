@@ -2,9 +2,7 @@
 
 /** The pane: mailboxes, a mailbox's threads, a message, and the composer. A pane kind of this id. */
 export const PANE = 'email'
-/** The Email space: the client in the main area, opened from the Email section in the rail. */
-export const SPACE = 'email.inbox'
-/** The profile a thread started from the space runs. */
+/** The profile whose threads are for mail: each opens the Email pane as it starts. */
 export const PROFILE = 'email'
 /** The account as it stands (`EmailState`): a live value. */
 export const STATE = 'email.state'
@@ -16,7 +14,7 @@ export const MENTION = 'email'
 export const FIND = 'email.find'
 
 export const about = {
-  name: 'email', version: '0.3.0', api: '^5.23', title: 'Email',
+  name: 'email', version: '0.4.0', api: '^5.23', title: 'Email',
   description: 'Your Fastmail account over JMAP: a mail pane, and tools for the agent to read, triage and write email.',
   panes: {
     [PANE]: "the user's Fastmail: mailboxes, a mailbox's threads, one message rendered, and a composer. Params (all optional): { mailbox } a mailbox name or role (inbox, archive, drafts, sent, junk, trash), { message } a message id to show, { draft } a draft's id to open in the composer, { search } words to search for",
@@ -127,7 +125,7 @@ export type EmailState = {
 
 /** The settings the pane needs to know. */
 export type Prefs = {
-  /** Mailboxes on top of the sidebar, in order: triage keys go through them (⌘1…). */
+  /** Mailboxes on top of the pane's list of mailboxes, in order: triage keys go through them (⌘1…). */
   mailboxes: string[]
   blockedSenders: string[]
   remoteImages: string[]

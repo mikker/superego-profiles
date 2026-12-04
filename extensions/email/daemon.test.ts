@@ -7,7 +7,7 @@ import email from './daemon.ts'
 import { startFakeJmap, TOKEN, type FakeJmap } from './fake-jmap.ts'
 import { FIND, STATE, PENDING, type Detail, type Summary, type EmailState, type ListResult, type PendingSend } from './shared.ts'
 
-/** The email profile, as profiles/email has it: what threads started from the space, and `profile: 'email'`, run. */
+/** The email profile, as profiles/email has it: what `profile: 'email'` threads run. */
 const profile = { 'profile.ts': `import { defineProfile } from 'superego'\nexport default defineProfile({ load: ['email'] })\n` }
 let daemon: TestDaemon | undefined
 let server: FakeJmap | undefined

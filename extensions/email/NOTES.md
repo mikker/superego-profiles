@@ -23,13 +23,11 @@ like it) better, with what the profile does meanwhile.
    message. *Meanwhile:* nothing; the count in the header moves.
 
 4. **An app-level badge.** Snailblaze puts `unread/total` on its Dock icon. A profile can only draw inside its own
-   threads (`header`, `thread.badge`). Proposed: `superego.badge(count | string)` for the rail/Dock/favicon, or let a
-   profile contribute a view to the `rail` (see 5). *Meanwhile:* the Inbox count in the email threads' header.
+   threads (`header`, `thread.badge`). Proposed: `superego.badge(count | string)` for the Dock/favicon. *Meanwhile:*
+   the Inbox count in the email threads' header.
 
-5. **Window-level places for a profile.** Profiles' views fit only thread places (`beside`, `pane`, `header`). Mail is
-   an app of its own; it wants a `space` or `rail` button that opens it without first finding an email thread.
-   Proposed: let a profile register `space`/`rail` views (perhaps behind the user's consent), drawn with a thread of
-   that profile chosen or started on demand. *Meanwhile:* open a thread with the email profile and keep it pinned.
+5. **Window-level places.** Settled the other way (one sidebar, 2026-12): Superego has no rail or spaces, and mail is
+   a pane in a thread like any. An email thread opens on its pane; pin it and maximize the pane to keep mail at hand.
 
 ## Showing mail
 
