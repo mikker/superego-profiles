@@ -34,4 +34,4 @@ file is picked up as it's saved; a broken one is said in the thread working ther
 ## Files
 
 `daemon.ts` (the definition, the actions, the prompt section), `config.ts` (reading `run.json`), `shared.ts`. Tests:
-`run.test.ts`, against a stand-in for Processes. Run them with `superego extension test run --user`.
+`run.test.ts`, against a stand-in for Processes. Run them with `superego extension test` in this folder.

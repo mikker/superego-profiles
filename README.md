@@ -30,3 +30,5 @@ superego profile install git:github.com/mikker/superego-profiles
 
 Each `profiles/<name>/` is a user profile, and each `extensions/<name>/` an installed extension. `superego profile types --user` links its `node_modules` to this
 machine's Superego types.
+
+An extension's tests run in its folder: `cd extensions/tickets && superego extension test`.

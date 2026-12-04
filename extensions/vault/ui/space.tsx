@@ -1,5 +1,5 @@
 // The Vault space: the vault set in Settings, its notes newest first with a filter, and the one picked beside them
-// (the note pane's view). Its thread, docked beside, runs this profile in the vault. The list follows the vault on disk.
+// (the note pane's view). Its thread, docked beside, runs the obsidian profile in the vault. The list follows the vault on disk.
 import { useEffect, useMemo, useState } from 'react'
 import { Button, PaneMessage, TextField, useDispatch, useSpaceTitle, useValue, type SpaceProps, type Store } from 'superego/ui'
 import { LIST, type NoteEntry, type VaultList } from '../shared.ts'

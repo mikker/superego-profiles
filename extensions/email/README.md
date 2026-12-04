@@ -12,11 +12,13 @@ Fastmail's JMAP API.
    It goes into Superego's secret store (the macOS Keychain; on Linux the Secret Service, else an encrypted file in
    `~/.superego`). No client, agent or `superego settings` ever sees it, and only you can set it.
    `FASTMAIL_API_TOKEN` in the daemon's environment works too. Needs Superego with extension API 5.8.
-3. Start a thread with the **email** profile (New thread → profile *email*, or `superego -P email`), and open the
-   **Email** pane: the envelope count in the thread's header, the pane menu, or ⌘⇧E.
+3. Open the **Email** space from the rail, or start a thread with the **email** profile (`superego -P email`), whose
+   threads have the mail tools from their first turn, and open the **Email** pane: the envelope count in the thread's
+   header, the pane menu, or ⌘⇧E.
 
-The daemon half connects as soon as the profile loads (a thread of it takes a turn, or the window lists one), then
-listens to Fastmail's push (its JMAP event source) and polls every few minutes on top.
+It's an installed extension (this source's `extensions/email`): the daemon half connects as the daemon sets it up, then
+listens to Fastmail's push (its JMAP event source) and polls every few minutes on top. Other threads can load its tools
+on request.
 
 ## The pane
 
@@ -81,6 +83,6 @@ server, not just Fastmail).
 `email/daemon.ts` (settings, state, push, methods, actions, tools, the send confirmation), `email/jmap.ts` (the JMAP
 client), `email/render.ts` (the message document), `email/markdown.ts` (Snailblaze's Markdown), `email/text.ts` (HTML as
 text for the agent), `email/shared.ts`, `email/ui.tsx` (pane, header count, the confirmation card, tool rows). Tests run
-against `email/fake-jmap.ts`, a small JMAP server on localhost: `superego extension test --user -P email`.
+against `email/fake-jmap.ts`, a small JMAP server on localhost: `superego extension test` in this folder.
 
 See [NOTES.md](NOTES.md) for where Superego's extension API limits this, and what would make it better.

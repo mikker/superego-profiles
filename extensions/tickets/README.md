@@ -74,9 +74,7 @@ the body, and a *New ticket* button by the search box.
 `daemon.ts` (finding, watching, methods, the action, the agent's tools), `index.ts` (finding `.tickets`, the in-memory
 index, the watcher), `tickets.ts` (parsing, filtering, sorting, searching, the agent's text; no I/O), `ui.tsx` (pane,
 pill), `shared.ts`. Tests: `tickets.test.ts` (parsing, search, the folder, the daemon, the watch, the tools) and
-`ui.test.tsx` (the pane, the pill, and the profiles serving its UI). Run them with `superego extension test tickets
---user`.
+`ui.test.tsx` (the pane, the pill, and its UI served from its own folder when installed). Run them with `superego
+extension test` in this folder.
 
-The `lead` profile has tickets too: it lists `../default/tickets/daemon.ts` (one set-up, shared) and
-`./tickets/ui.tsx` through `lead/tickets`, a symlink to this folder, since the window loads a profile's UI only from
-inside its own folder.
+It's an installed extension (this source's `extensions/tickets`), so every thread has it, whatever its profile.

@@ -1,6 +1,6 @@
 // The note pane: a note as Obsidian shows it, live preview to read and edit in one place (Superego's file editor), and
 // the notes linking to it below. Show in graph centres the graph on it. The Vault space shows notes with the same view.
-// [[wikilinks]] are this profile's: anywhere in its threads (a message, ⌃O, a note), [[Note#Heading|alias]] opens the
+// [[wikilinks]] are the obsidian profile's: anywhere in its threads (a message, ⌃O, a note), [[Note#Heading|alias]] opens the
 // note pane on the note the vault's rules find (a path, a title anywhere in the vault, an alias), at that heading.
 // `@note:` offers the vault's notes in its threads, and the pane's @ puts the note shown in the message.
 import type { ReactNode } from 'react'
@@ -9,7 +9,7 @@ import { FIND, MENTION, PROFILE, type NoteEntry, type NoteInfo } from '../shared
 
 type Params = { path?: string; heading?: string; block?: string }
 
-/** Whether a thread is this profile's: the profile is global, so its panes are offered in every thread. */
+/** Whether a thread is the obsidian profile's: the extension is installed, so its panes are offered in every thread. */
 export const ours = (thread: ThreadInfo | undefined) => thread?.profile?.name === PROFILE
 
 export function NotePane({ machine, thread, pane }: PaneProps) {
@@ -79,7 +79,7 @@ export const noteTitle = (pane: { params?: unknown }) => noteName((pane.params a
 /** A note's name, from its path. */
 export const noteName = (path: string | undefined) => path?.split('/').at(-1)?.replace(/\.md$/i, '')
 
-/** `@note:`, in this profile's threads only: the vault's notes as typed; a sent one opens its note pane. */
+/** `@note:`, in the obsidian profile's threads only: the vault's notes as typed; a sent one opens its note pane. */
 export function noteMentions(superego: UiApi) {
   superego.composer.mention({
     kind: MENTION, title: 'Notes', icon: TreeStructureIcon,

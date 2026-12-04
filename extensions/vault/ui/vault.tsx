@@ -1,6 +1,6 @@
-// vault, UI half: the graph and note panes, the Vault space (a rail button opens it), and [[wikilinks]] in this
-// profile's threads opening the note the vault finds. The profile is global (for the space), so what it registers
-// reaches every thread: links and the note pane hold back in other profiles' threads.
+// vault, UI half: the graph and note panes, the Vault space (a rail button opens it), and [[wikilinks]] in the obsidian
+// profile's threads opening the note the vault finds. It's installed, so what it registers reaches every thread: links
+// and the note pane hold back in other profiles' threads.
 import {
   call, defineAction, defineUiExtension, parseWikilink, RailButton, TreeStructureIcon, useDispatch, type ViewProps,
 } from 'superego/ui'
@@ -53,7 +53,7 @@ export default defineUiExtension({
 
     // [[wikilinks]], ahead of the core's (which looks for a file of that name): the note the vault finds, in the note
     // pane (in the space, if that's where it was followed), at its heading. Why not, if the vault has no such note.
-    // Only in this profile's threads, and where there's no thread (a space).
+    // Only in obsidian's threads, and where there's no thread (a space).
     superego.link({
       match: (href, _kind, where) => href.startsWith('wikilink:') && (!where.thread || ours(where.thread)),
       scheme: 'wikilink',
@@ -102,7 +102,7 @@ export default defineUiExtension({
       .vault-space__note { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
       .vault-space__unset { margin: auto; display: flex; flex-direction: column; align-items: center; gap: var(--superego-space-3); color: var(--superego-muted); padding: 24px; text-align: center; }
     `
-    // Only this profile's own UI gets it, gone with the UI.
+    // Only this extension's own UI gets it, gone with the UI.
     superego.style(css)
   },
 })
