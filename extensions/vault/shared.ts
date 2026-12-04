@@ -1,8 +1,9 @@
 // What vault is, for both halves (spread into each), and the shapes they share.
 export const about = {
-  name: 'vault', version: '1.2.0', api: '^5.23', title: 'Vault',
-  description: 'An Obsidian vault: search notes, find backlinks, and note and graph panes.',
+  name: 'vault', version: '1.3.0', api: '^5.23', title: 'Vault',
+  description: 'An Obsidian vault: search notes, find backlinks, and vault, note and graph panes.',
   panes: {
+    vault: "the vault set in Settings: its notes, newest first, and one of them. Params: { path?: \"path/of/note.md\" }.",
     graph: 'the vault as a graph of notes and their [[links]], coloured by top folder. Params: { focus?: "path/of/note.md" } centres it on a note.',
     note: 'a note rendered, its [[links]] clickable, with its backlinks. Params: { path: "path/of/note.md" }.',
   },
@@ -17,9 +18,9 @@ export const FIND = 'vault.notes'
 export const SETTING = 'vault.path'
 /** The live value of the configured vault's notes (`VaultList`), kept current as files change. */
 export const LIST = 'vault.list'
-/** The space showing the configured vault: its notes, and one of them. Params: { path?: "path/of/note.md" }. */
-export const SPACE = 'vault.home'
-/** The profile this is: the one its space's threads run, and whose threads its links and panes are for. */
+/** The pane showing the configured vault: its notes, and one of them. Params: { path?: "path/of/note.md" }. */
+export const PANE = 'vault'
+/** The profile this is: whose threads open on the vault pane, and whose threads its links and note pane are for. */
 export const PROFILE = 'obsidian'
 
 /** A note as the list shows it. `at`: modified, in ms since the epoch. */

@@ -1,5 +1,5 @@
 // The note pane: a note as Obsidian shows it, live preview to read and edit in one place (Superego's file editor), and
-// the notes linking to it below. Show in graph centres the graph on it. The Vault space shows notes with the same view.
+// the notes linking to it below. Show in graph centres the graph on it. The vault pane shows notes with the same view.
 // [[wikilinks]] are the obsidian profile's: anywhere in its threads (a message, ⌃O, a note), [[Note#Heading|alias]] opens the
 // note pane on the note the vault's rules find (a path, a title anywhere in the vault, an alias), at that heading.
 // `@note:` offers the vault's notes in its threads, and the pane's @ puts the note shown in the message.

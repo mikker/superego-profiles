@@ -1,6 +1,7 @@
 // vault's tools and reads over a tiny vault, in a real daemon (superego/testing's): search_notes ranks title matches
 // first and leaves .obsidian out; backlinks finds links by path, by name and by alias; vault.note finds a heading's line.
 // The vault setting: checked, threads outside a vault start in it (or fall back to it), and its notes listed live.
+// The obsidian profile's threads open on the vault pane.
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -94,7 +95,7 @@ it('refuses a vault setting that is not a folder, and takes one that is', async 
   await daemon.dispatch('settings.set', { key: 'vault.path', value: '' })
 })
 
-it('starts threads outside a vault in the one set, and leaves those in a vault where they are', async () => {
+it('starts threads outside a vault in the one set, leaves those in a vault where they are, and opens the vault pane in each', async () => {
   const other = await elsewhere()
   const ownVault = await elsewhere({ 'Mine.md': '# Mine\nalpha in my own vault.\n' })
   await mkdir(join(ownVault, '.obsidian'))
@@ -110,6 +111,10 @@ it('starts threads outside a vault in the one set, and leaves those in a vault w
     // Installed, its hook is in every thread, but moves only obsidian's: one without it stays put.
     const plain = await daemon.call<ThreadInfo>('thread.start', { cwd: other, profile: null })
     expect(plain.cwd).toBe(other)
+    // Each obsidian thread opens on the vault pane; others don't.
+    expect((await daemon.info(moved)).panes?.map((p) => [p.kind, p.params])).toEqual([['vault', undefined]])
+    expect((await daemon.info(kept)).panes?.map((p) => p.kind)).toEqual(['vault'])
+    expect((await daemon.info(plain)).panes ?? []).toEqual([])
   } finally {
     await rm(other, { recursive: true, force: true })
     await rm(ownVault, { recursive: true, force: true })

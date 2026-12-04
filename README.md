@@ -12,7 +12,7 @@ and switched on or off in Settings → Extensions.
 | `tickets` | The `tickets` pane for a folder's tk tickets. |
 | `image-compression` | Compresses images. |
 | `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
-| `vault` | An Obsidian vault: note and graph panes, and a Vault space (rail) listing the vault set in Settings → Obsidian vault. |
+| `vault` | An Obsidian vault: the vault pane (the notes of the vault set in Settings → Obsidian vault, and one of them), note and graph panes, and tools to search notes and find backlinks. |
 
 | Profile | What it is |
 | --- | --- |
@@ -20,7 +20,7 @@ and switched on or off in Settings → Extensions.
 | `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with a line of mine and Sentry. |
 | `10er` | `default` plus 10er's production admin MCP server. |
 | `email` | An email assistant: its threads open on the Email pane. |
-| `obsidian` | Works in an Obsidian vault: the Vault space's threads run it; one not started in a vault starts in the one set. |
+| `obsidian` | Works in an Obsidian vault: its threads open on the vault pane; one not started in a vault starts in the one set. |
 
 ## Install
 

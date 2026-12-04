@@ -8,7 +8,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { defineDaemonExtension, defineExtension, defineTool, int, obj, opt, RpcError, section, str } from 'superego'
-import { about, FIND, LIST, MENTION, PROFILE, SETTING, type Graph, type NoteEntry, type NoteInfo, type VaultList } from './shared.ts'
+import { about, FIND, LIST, MENTION, PANE, PROFILE, SETTING, type Graph, type NoteEntry, type NoteInfo, type VaultList } from './shared.ts'
 
 type Note = { path: string; title: string; folder: string; links: string[]; text: string; aliases: string[]; at: number }
 
@@ -119,7 +119,7 @@ export default defineDaemonExtension({
 
     superego.settings.register({
       id: 'vault', title: 'Obsidian vault',
-      description: 'The vault the obsidian profile works on: its Vault space, and threads not started inside a vault.',
+      description: 'The vault the obsidian profile works on: the vault pane, and threads not started inside a vault.',
       settings: [{
         key: SETTING, title: 'Vault folder', description: 'The folder Obsidian opens: the one with the .obsidian folder in it.',
         type: { type: 'string', placeholder: '~/Documents/Vault' }, default: '',
@@ -135,7 +135,7 @@ export default defineDaemonExtension({
     }
     /** A folder's vault: itself if it's a vault, else the one set, else itself (as it always was). */
     const vaultOf = (cwd: string) => (isVault(cwd) ? cwd : configured() ?? cwd)
-    /** The vault a call is about: its thread's, or with no thread (the space) the one set. */
+    /** The vault a call is about: its thread's, or with no thread (the vault pane, reading the one set) the one set. */
     const rootOf = async (thread: string | undefined) => {
       const root = thread ? vaultOf((await superego.threads.get(thread)).cwd) : configured()
       if (!root) throw new RpcError('not_found', 'No vault is set: choose its folder in Settings → Obsidian vault')
@@ -153,9 +153,13 @@ export default defineDaemonExtension({
         const root = configured()
         if (root && root !== draft.cwd) return { cwd: root }
       },
+      // Each opens on the vault pane: the vault's notes, and the one picked.
+      async started(thread) {
+        if (thread.profile?.name === PROFILE) await superego.dispatch('pane.open', { thread: thread.id, kind: PANE })
+      },
     })
 
-    // The set vault's notes, newest first, for its space: read again whenever a note (or a folder of them) changes.
+    // The set vault's notes, newest first, for the vault pane: read again whenever a note (or a folder of them) changes.
     const list = superego.value<VaultList>(LIST, { root: null, notes: [] })
     let watching: { root: string; stop: AbortController } | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
