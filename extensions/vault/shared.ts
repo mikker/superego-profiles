@@ -1,6 +1,7 @@
 // What vault is, for both halves (spread into each), and the shapes they share.
 export const about = {
   name: 'vault', version: '1.2.0', api: '^5.23', title: 'Vault',
+  description: 'An Obsidian vault: search notes, find backlinks, and note and graph panes.',
   panes: {
     graph: 'the vault as a graph of notes and their [[links]], coloured by top folder. Params: { focus?: "path/of/note.md" } centres it on a note.',
     note: 'a note rendered, its [[links]] clickable, with its backlinks. Params: { path: "path/of/note.md" }.',

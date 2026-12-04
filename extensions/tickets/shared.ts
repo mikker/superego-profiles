@@ -9,6 +9,7 @@ export const MENTION = 'ticket'
 
 export const about = {
   name: 'tickets', version: '1.1.0', api: '^5.23', title: 'Tickets',
+  description: "A folder's tk tickets (.tickets): search and read them, and a pane to list and show them.",
   panes: { [PANE]: "this folder's tk tickets (.tickets): a list to filter and search, and one ticket rendered. Params (all optional): { id } to show that ticket, { query } to search (words, type:bug, #tag, p1), { status: 'open' | 'closed' | 'all' }" },
 }
 

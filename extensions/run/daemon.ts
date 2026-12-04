@@ -172,7 +172,7 @@ export default defineDaemonExtension({
         const { cwd } = await superego.threads.get(id)
         if (!defined.has(cwd)) return undefined
         return "This folder's dev command is the process named `run` (from .superego/run.json; the user starts it with ⌃R). "
-          + "Use process_logs and process_restart on it (id `run`); don't start the server yourself."
+          + "Use process_logs and process_restart on it (id `run`; load the processes extension for them if you haven't); don't start the server yourself."
       })],
     }))
 
