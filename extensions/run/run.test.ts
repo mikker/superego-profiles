@@ -119,9 +119,12 @@ describe('run', () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'run-installed-'))
     folders.push(dataDir)
     await cp(new URL('.', import.meta.url).pathname, join(dataDir, 'user-extensions', 'run'), { recursive: true })
-    daemon = await testDaemon({ dataDir, extensions: [standIn().extension] })
-    await daemon.thread(undefined, { cwd: folder })
+    // On request, as the app has installed ones: with no tools of its own to load, its line is there from the first turn.
+    daemon = await testDaemon({ dataDir, extensions: [standIn().extension], model: [say('Noted.')], onRequest: true })
+    const thread = await daemon.thread(undefined, { cwd: folder })
     await daemon.until(async () => (await runOf(daemon!, folder))?.command === 'npm run dev', 'defined')
+    await daemon.send(thread, 'Is the server up?')
+    expect(await daemon.transcript(thread)).toContain("This folder's dev command is the process named `run`")
   })
 
   it('says how to add a config where there is none', async () => {
