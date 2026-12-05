@@ -6,5 +6,5 @@ export default defineProfile({
   extends: 'app:lead',
   description: 'Lead, with my tools',
   prompt: `For Paraframe frames, first fetch the guide, HTML and screenshot from http://127.0.0.1:35890 into /tmp.`,
-  mcpServers: ['sentry'],
+  mcpServers: ['sentry', 'stripe'],
 })

@@ -4,5 +4,5 @@ import { defineProfile } from 'superego'
 
 export default defineProfile({
   description: 'default',
-  mcpServers: ['sentry', 'paraframe'],
+  mcpServers: ['sentry', 'paraframe', 'stripe'],
 })
