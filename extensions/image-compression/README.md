@@ -15,5 +15,3 @@ superego settings set image-compression.on true
   with Superego's own fitting (`superego.images.fit`): PNG, then JPEG at falling qualities, then smaller. Each image is
   compressed once per size and kept for the next request (64 MB at most).
 - `image-compression.test.ts`: `superego extension test` in this folder.
-
-Needs extension API 5.12. On an older Superego it says so in the daemon's log and does nothing; the rest still loads.

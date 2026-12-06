@@ -6,14 +6,8 @@
 // The core already fits every image to the model's own limits (2000 px a side, 4.5 MB); this asks for less, with the
 // core's own fitting (`superego.images.fit`), before the core's (`hook(GenerationTask, { beforeRequest })`). Each image
 // is encoded once at each size, and kept for the next request.
-//
-// Needs extension API 5.12, but asks for ^5 and looks for what it uses as it starts: a Superego without them (another
-// machine not updated yet) is told in its log, and the profile it's in still loads.
 import { createHash } from 'node:crypto'
-import * as sdk from 'superego'
-
-const { defineDaemonExtension, defineExtension, hook } = sdk
-const GenerationTask = (sdk as { GenerationTask?: typeof sdk.GenerationTask }).GenerationTask
+import { defineDaemonExtension, defineExtension, GenerationTask, hook, type DaemonApi } from 'superego'
 
 export const SETTINGS = { on: 'image-compression.on', over: 'image-compression.over' } as const
 /** Larger than this (KB of base64), an image is compressed to this size. */
@@ -23,16 +17,12 @@ const CACHE_BYTES = 64 * 1024 * 1024
 
 type Image = { type: 'image'; data: string; mimeType: string }
 type Text = { type: 'text'; text: string }
-type Fitted = Awaited<ReturnType<sdk.DaemonApi['images']['fit']>>
+type Fitted = Awaited<ReturnType<DaemonApi['images']['fit']>>
 
 export default defineDaemonExtension({
-  name: 'image-compression', version: '1.0.0', api: '^5', title: 'Image compression',
+  name: 'image-compression', version: '1.0.0', api: '^5.13', title: 'Image compression',
   description: 'Send the model smaller copies of large images (a screenshot as a JPEG), keeping the originals in the thread.',
   setup(superego) {
-    if (!GenerationTask || !(superego as Partial<sdk.DaemonApi>).images) {
-      console.error('image-compression: this Superego has no request hooks or image fitting (extension API 5.12): it does nothing here until it is updated.')
-      return
-    }
     superego.settings.register({
       id: 'image-compression', title: 'Image compression',
       description: 'Images the model is sent, as smaller copies. The thread keeps the originals.',

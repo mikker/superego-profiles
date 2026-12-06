@@ -12,10 +12,8 @@ like it) better, with what the profile does meanwhile.
 
 ## Running in the background
 
-2. **Extensions that load without a thread.** A profile's daemon half sets up only once one of its threads takes a
-   turn or a window lists one, so after a daemon restart there is no push, no poll and no unread count until then.
-   Proposed: `defineProfile({ background: true })` (or a user-level extension list) to set a profile's daemon halves
-   up when the daemon starts. *Meanwhile:* it connects when the profile loads.
+2. ~~**Extensions that load without a thread.**~~ Done: email is an installed extension (`extensions/email/`), set up
+   for the daemon's life, so push, poll and the unread count start with the daemon.
 
 3. **Notifications.** No way to tell the user that mail arrived (from whom, about what), or to act on it. Proposed:
    `superego.notify({ title, body, tag, open: { thread?, pane?: { kind, params } } })` from the daemon half, going
@@ -89,9 +87,9 @@ like it) better, with what the profile does meanwhile.
     comma-separated strings. Proposed: `{ type: 'list', of: 'string' }` with add/remove in Settings, and a
     `{ type: 'choice', options: () => … }` fed from live data (the account's mailboxes).
 
-15. **Profile-scoped settings.** The Email section shows in Settings for the whole machine (once the profile has
-    loaded), and settings are per machine, not per profile. Proposed: sections a profile owns, shown under the profile
-    in Settings → Profiles, and allowed to differ per profile (two accounts, two profiles).
+15. **One account per machine.** As an installed extension, Email's section in Settings is the machine's, and so is
+    its account. Still open: a second account (work and personal) would need settings an extension can keep more
+    than one set of.
 
 ## Panes
 

@@ -1,6 +1,6 @@
 # superego-profiles
 
-Mikkel's [Superego](https://github.com/mikker/superego) profiles.
+Mikkel's [Superego](https://github.com/githubnext/superego) profiles.
 
 Profiles are roles: a prompt, a model, MCP servers. Tools are extensions, installed for every thread whatever its
 profile (`extensions/<name>/`, each a `daemon.ts` and/or `ui.tsx`), loaded by an agent when the work calls for them,
