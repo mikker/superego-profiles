@@ -3,7 +3,7 @@
 // email tools' calls look in the transcript.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ArchiveIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, Button, call, CaretLeftIcon, CopyIcon, defineAction, defineUiExtension, has, Menu,
+  ArchiveIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, Button, call, CaretLeftIcon, defineAction, defineUiExtension, has, Menu,
   PaneMessage, PaperclipIcon, PencilSimpleIcon, ShieldWarningIcon, Switch, TextArea, TextField, useDispatch,
   useMethod, useValue,
   type PaneProps, type SlotProps, type ToolRowCall, type ViewProps,
@@ -582,18 +582,6 @@ function EmailClient({ machine, params }: { machine: Machine; params: Params }) 
     } catch (error) { say((error as Error).message, true) }
   }
   useEffect(() => { if (params.draft && ready) void editDraft(params.draft) }, [params.draft, ready])
-  const copyReference = async () => {
-    const m = detail?.summary
-    if (!m) return
-    const subject = m.subject.replace(/[[\]]/g, '\\$&')
-    const ref = `[${subject}](email:${m.id})`
-    try {
-      await copyText(ref)
-      say('copied reference')
-    } catch (error) {
-      say(`Couldn't copy: ${(error as Error).message}`, true)
-    }
-  }
   const toggleRead = async () => {
     const m = detail?.summary
     if (!m) return
@@ -752,7 +740,6 @@ function EmailClient({ machine, params }: { machine: Machine; params: Params }) 
           </Menu.Root>
           <span className="em-spacer" />
           {state.undo && <Tool label={`Undo ${state.undo}`} keys="u" icon={<ArrowCounterClockwiseIcon size={16} />} onClick={() => void undo()} />}
-          <Tool label="Copy reference" icon={<CopyIcon size={16} />} onClick={() => void copyReference()} disabled={!detail} />
           <Tool label={reader ? 'Show original' : 'Reader mode'} keys="⇧R" icon={<BookIcon />} pressed={reader} onClick={() => setReader(!reader)} disabled={!detail} />
         </div>
         {status && <div className={status.error ? 'em-status em-status-error' : 'em-status'} role="status">{status.text}{status.error && <button type="button" className="em-link" onClick={() => setStatus(undefined)}>×</button>}</div>}
