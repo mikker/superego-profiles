@@ -2,6 +2,8 @@
 
 /** The pane: mailboxes, a mailbox's threads, a message, and the composer. A pane kind of this id. */
 export const PANE = 'email'
+/** Slim compose/draft pane: write or send one email without inbox/mailboxes; closes when sent, discarded or closed. */
+export const COMPOSE_PANE = 'email.compose'
 /** The profile whose threads are for mail: each opens the Email pane as it starts. */
 export const PROFILE = 'email'
 /** The account as it stands (`EmailState`): a live value. */
@@ -14,10 +16,11 @@ export const MENTION = 'email'
 export const FIND = 'email.find'
 
 export const about = {
-  name: 'email', version: '0.4.0', api: '^5.23', title: 'Email',
+  name: 'email', version: '0.4.0', api: '^5.29', title: 'Email',
   description: 'Your Fastmail account over JMAP: a mail pane, and tools for the agent to read, triage and write email.',
   panes: {
     [PANE]: "the user's Fastmail: mailboxes, a mailbox's threads, one message rendered, and a composer. Params (all optional): { mailbox } a mailbox name or role (inbox, archive, drafts, sent, junk, trash), { message } a message id to show, { draft } a draft's id to open in the composer, { search } words to search for",
+    [COMPOSE_PANE]: "slim compose/draft pane for writing or sending a single email (no inbox/mailboxes). Params (all optional): { draft } a saved draft id (from email_draft), { to, cc, bcc, subject, body, markdown } to prefill a new email, or { reply_to, reply_all, forward } to open a reply/forward. Closes the pane automatically when sent, discarded, or closed.",
   },
 }
 

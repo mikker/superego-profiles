@@ -11,7 +11,7 @@ import {
 import { renderMarkdown } from './markdown.ts'
 import { darkens, fitToWidth, hasRemoteContent, keepDarkMail, luminance, messageDocument, readerMode as toReader, type Palette } from './render.ts'
 import {
-  about, displayAddr, findMailbox, mailboxName, matchSender, NO_STATE, PANE, parseAddrs, PENDING, PROFILE, roleMailbox, senderDomain,
+  about, COMPOSE_PANE, displayAddr, findMailbox, mailboxName, matchSender, NO_STATE, PANE, parseAddrs, PENDING, PROFILE, roleMailbox, senderDomain,
   senderEmail, STATE, type Addr, type Attachment, type Detail, type DraftInput, type EmailState, type ListResult, type LoadedDraft,
   type Mailbox, type MoveMode, type PendingSend, type Summary, type Thread,
 } from './shared.ts'
@@ -197,6 +197,8 @@ function MessageFrame({ detail, remote, lightPaper, reader, dark, systemDark, pa
 
 // The composer.
 
+const toDraftInput = ({ id: _id, ...draft }: LoadedDraft): DraftInput => draft
+
 type Compose = { key: number; initial: DraftInput; thread?: { ids: string[]; mailbox: string }; title: string }
 
 function Composer({ machine, compose, onClose, onStatus, dark }: {
@@ -311,6 +313,104 @@ function Composer({ machine, compose, onClose, onStatus, dark }: {
   )
 }
 
+function AccountGuard({ machine, state, onRetry }: { machine: Machine; state: EmailState; onRetry(): void }) {
+  if (!has(machine, 'ext:email')) return <PaneMessage>Email isn't installed on {machine.label}, or it's switched off there.</PaneMessage>
+  if (machine.state !== 'connected') return <PaneMessage>{machine.label} is offline.</PaneMessage>
+  if (state.state === 'no-token') {
+    return <PaneMessage>
+      <div className="em-setup"><EnvelopeIcon size={28} />
+        <p>Add your Fastmail API token in <b>Settings → Email</b>.</p>
+        <p className="em-muted">Make one at fastmail.com → Settings → Privacy &amp; Security → Manage API tokens, with access to Email, Submission (to send) and Contacts.</p>
+      </div>
+    </PaneMessage>
+  }
+  if (state.state === 'error' && !state.mailboxes.length) return <PaneMessage>Couldn't reach Fastmail: {state.error} <Button onClick={onRetry}>Retry</Button></PaneMessage>
+  if (state.state !== 'ready') return <PaneMessage>Connecting to Fastmail…</PaneMessage>
+  return null
+}
+
+// Slim compose pane: one email, no inbox/mailboxes, closes once sent, discarded or closed.
+
+type ComposeParams = {
+  draft?: string
+  to?: string
+  cc?: string
+  bcc?: string
+  subject?: string
+  body?: string
+  markdown?: boolean
+  reply_to?: string
+  reply_all?: boolean
+  forward?: string
+}
+
+function ComposePane({ machine, thread, pane }: PaneProps) {
+  const params = (pane.params ?? {}) as ComposeParams
+  const state = useValue<EmailState>(machine, STATE) ?? NO_STATE
+  const dispatch = useDispatch()
+  const ready = has(machine, 'ext:email') && machine.state === 'connected' && state.state === 'ready'
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const theme = useTheme(root)
+  const [compose, setCompose] = useState<Compose | undefined>()
+  const [loadError, setLoadError] = useState<string | undefined>()
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | undefined>()
+  const [reloadTick, setReloadTick] = useState(0)
+  const go = (id: string, p: Record<string, unknown>) => dispatch(id, p, { machine: machine.id })
+  const say = (text: string, error = false) => setStatus({ text, error })
+  useEffect(() => { if (status && !status.error) { const t = setTimeout(() => setStatus(undefined), 4000); return () => clearTimeout(t) } }, [status])
+
+  const closePane = () => { void go('pane.close', { thread: thread.id, pane: pane.id }) }
+
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
+    setLoadError(undefined)
+    const load = async () => {
+      if (params.draft) {
+        setCompose(undefined)
+        const loaded = await call<LoadedDraft>(machine.id, 'email.draft', { id: params.draft })
+        if (!cancelled) setCompose({ key: Date.now(), initial: toDraftInput(loaded), title: 'Draft' })
+      } else if (params.reply_to || params.forward) {
+        setCompose(undefined)
+        const forward = Boolean(params.forward)
+        const all = Boolean(params.reply_all)
+        const initial = await call<DraftInput>(machine.id, 'email.reply', { id: params.reply_to ?? params.forward, all, forward })
+        if (!cancelled) setCompose({ key: Date.now(), initial, title: forward ? 'Forward' : all ? 'Reply all' : 'Reply' })
+      } else {
+        setCompose({
+          key: Date.now(),
+          initial: {
+            to: params.to ?? '',
+            cc: params.cc ?? '',
+            bcc: params.bcc ?? '',
+            subject: params.subject ?? '',
+            body: params.body ?? '',
+            markdown: Boolean(params.markdown),
+            attachments: [],
+            inReplyTo: null,
+            replaces: null,
+          },
+          title: 'New message',
+        })
+      }
+    }
+    void load().catch((error: Error) => { if (!cancelled) setLoadError(error.message) })
+    return () => { cancelled = true }
+  }, [ready, machine.id, params.draft, params.reply_to, params.reply_all, params.forward, params.to, params.cc, params.bcc, params.subject, params.body, params.markdown, reloadTick])
+
+  const guard = AccountGuard({ machine, state, onRetry: () => void go('email.refresh', {}) })
+  if (guard) return guard
+
+  return (
+    <div className="em em-compose-pane" ref={setRoot}>
+      {status && <div className={status.error ? 'em-status em-status-error' : 'em-status'} role="status">{status.text}{status.error && <button type="button" className="em-link" onClick={() => setStatus(undefined)}>×</button>}</div>}
+      {loadError && <div className="em-error em-grow">Couldn't load the draft: {loadError} <Button onClick={() => setReloadTick((n) => n + 1)}>Retry</Button></div>}
+      {!loadError && !compose && <div className="em-empty em-grow">Loading…</div>}
+      {compose && <Composer key={compose.key} machine={machine} compose={compose} dark={theme.dark} onClose={closePane} onStatus={say} />}
+    </div>
+  )
+}
+
 // The pane.
 
 type Params = { mailbox?: string; message?: string; draft?: string; search?: string }
@@ -349,7 +449,7 @@ function EmailClient({ machine, params }: { machine: Machine; params: Params }) 
   const [remoteOnce, setRemoteOnce] = useState<string | undefined>()
   const [status, setStatus] = useState<{ text: string; error?: boolean } | undefined>()
   const [showThread, setShowThread] = useState(false)
-  const [narrowView, setNarrowView] = useState<'list' | 'message'>(params.message ? 'message' : 'list')
+  const [narrowView, setNarrowView] = useState<'list' | 'message'>(params.message || params.draft ? 'message' : 'list')
   const frame = useRef<FrameHandle | null>(null)
   const lastIndexRef = useRef<number>(-1)
   const go = (id: string, p: Record<string, unknown>) => dispatch(id, p, { machine: machine.id })
@@ -467,13 +567,18 @@ function EmailClient({ machine, params }: { machine: Machine; params: Params }) 
       const initial = await call<DraftInput>(machine.id, 'email.reply', { id: message.id, all, forward })
       const archive = !forward && current && box && current.messages.some((m) => m.id === message.id) ? { ids: [current.latest.id], mailbox: box.id } : undefined
       setCompose({ key: Date.now(), initial, thread: archive, title: forward ? 'Forward' : all ? 'Reply all' : 'Reply' })
+      setNarrowView('message')
     } catch (error) { say((error as Error).message, true) }
   }
-  const newMessage = (to = '') => setCompose({ key: Date.now(), initial: { to, cc: '', bcc: '', subject: '', body: '', markdown: false, attachments: [], inReplyTo: null, replaces: null }, title: 'New message' })
+  const newMessage = (to = '') => {
+    setCompose({ key: Date.now(), initial: { to, cc: '', bcc: '', subject: '', body: '', markdown: false, attachments: [], inReplyTo: null, replaces: null }, title: 'New message' })
+    setNarrowView('message')
+  }
   const editDraft = async (id: string) => {
+    setNarrowView('message')
     try {
       const loaded = await call<LoadedDraft>(machine.id, 'email.draft', { id })
-      setCompose({ key: Date.now(), initial: loaded, title: 'Draft' })
+      setCompose({ key: Date.now(), initial: toDraftInput(loaded), title: 'Draft' })
     } catch (error) { say((error as Error).message, true) }
   }
   useEffect(() => { if (params.draft && ready) void editDraft(params.draft) }, [params.draft, ready])
@@ -543,18 +648,8 @@ function EmailClient({ machine, params }: { machine: Machine; params: Params }) 
   const triage = state.prefs.mailboxes.map((ref) => findMailbox(state.mailboxes, ref)).filter((m): m is Mailbox => Boolean(m))
   const others = state.mailboxes.filter((m) => !triage.includes(m))
 
-  if (!has(machine, 'ext:email')) return <PaneMessage>Email isn't installed on {machine.label}, or it's switched off there.</PaneMessage>
-  if (machine.state !== 'connected') return <PaneMessage>{machine.label} is offline.</PaneMessage>
-  if (state.state === 'no-token') {
-    return <PaneMessage>
-      <div className="em-setup"><EnvelopeIcon size={28} />
-        <p>Add your Fastmail API token in <b>Settings → Email</b>.</p>
-        <p className="em-muted">Make one at fastmail.com → Settings → Privacy &amp; Security → Manage API tokens, with access to Email, Submission (to send) and Contacts.</p>
-      </div>
-    </PaneMessage>
-  }
-  if (state.state === 'error' && !state.mailboxes.length) return <PaneMessage>Couldn't reach Fastmail: {state.error} <Button onClick={() => void go('email.refresh', {})}>Retry</Button></PaneMessage>
-  if (!ready) return <PaneMessage>Connecting to Fastmail…</PaneMessage>
+  const guard = AccountGuard({ machine, state, onRetry: () => void go('email.refresh', {}) })
+  if (guard) return guard
 
   // The other mailboxes a message is in: Fastmail's labels.
   const labels = (m: Summary) => m.mailboxIds.filter((id) => id !== box?.id).map((id) => state.mailboxes.find((b) => b.id === id)).filter((b): b is Mailbox => Boolean(b))
@@ -858,6 +953,12 @@ export default defineUiExtension({
   setup(superego) {
     superego.style(STYLE)
     superego.pane(PANE, { title: 'Email', icon: EnvelopeIcon, menu: true, component: EmailPane })
+    superego.pane(COMPOSE_PANE, {
+      title: (pane) => pane.title ?? (((pane.params as ComposeParams | undefined)?.subject || '').trim() || 'Compose'),
+      icon: PencilSimpleIcon,
+      component: ComposePane,
+      defaultWidth: 480,
+    })
 
     superego.view('email.unread', { title: 'Inbox', icon: EnvelopeIcon, context: 'thread', fits: ['header'], default: 'header', component: UnreadPill })
     superego.slot('composer.above', PendingSends)
@@ -966,6 +1067,7 @@ const STYLE = `
 .em-attachments { display: flex; flex-wrap: wrap; gap: 6px; }
 .em-strip { padding: 8px 20px; border-top: 1px solid var(--superego-border); }
 .em-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--superego-border); border-radius: 99px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.em-compose-pane { flex-direction: column; }
 .em-compose { flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; min-height: 0; }
 .em-compose-head { display: flex; gap: 8px; align-items: baseline; }
 .em-field { display: flex; align-items: center; gap: 8px; }

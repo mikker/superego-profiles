@@ -53,6 +53,9 @@ to download, and remote content blocked until you load it once or always allow t
 **Composer**: To, Cc, Bcc, Subject, a body in plain text or Markdown (with a preview), attachments (pick or drop
 files). It saves to Drafts as you type. A reply starts quoted (Snailblaze's "On …, … wrote:"), threads onto the
 original, and sends with **Send & Archive** (⌘↩) or just **Send**. Drafts open in the composer from the Drafts mailbox.
+For writing or sending a single email without opening the full inbox, the slim `email.compose` pane opens just the
+composer (with `{ draft }`, `{ to, cc, bcc, subject, body, markdown }`, or `{ reply_to, reply_all, forward }`) and
+closes automatically when sent, discarded or closed.
 
 ## How mail is rendered
 

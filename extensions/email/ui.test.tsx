@@ -176,3 +176,88 @@ it('shows the inbox count in the header of Email threads only', async () => {
   const other = await shown!.render({ view: 'email.unread', place: 'header', thread: testThread({ profile: null }) }).catch(() => null)
   expect(other?.text() ?? '').toBe('')
 })
+
+it('email.compose with { draft } renders only the composer and closes on Send, Discard, and Close', async () => {
+  const thread = await start()
+  const makeDraft = async (subject: string) => {
+    const { id } = await daemon!.dispatch<{ id: string }>('email.saveDraft', {
+      draft: { to: 'ada@example.com', cc: '', bcc: '', subject, body: 'Hello Ada', markdown: false, attachments: [], inReplyTo: null, replaces: null },
+    })
+    return id
+  }
+
+  // Send: loads the draft, renders only the composer, sends, and closes the pane.
+  const sendId = await makeDraft('Send test')
+  const openedSend = await daemon!.dispatch<{ id: string }>('pane.open', { thread: thread.id, kind: 'email.compose', params: { draft: sendId } })
+  const sendPane = await shown!.render({ pane: { id: openedSend.id, kind: 'email.compose', params: { draft: sendId } }, thread: thread.id })
+  await shown!.until(() => Boolean(sendPane.find('.em-compose')), 'composer loaded')
+  expect(sendPane.find('.em-list')).toBeNull()
+  expect(sendPane.find('.em-sidebar')).toBeNull()
+  expect(sendPane.find('.em-toolbar')).toBeNull()
+  expect((sendPane.find('.em-compose input') as HTMLInputElement).value).toBe('ada@example.com')
+  expect((sendPane.find('.em-body') as HTMLTextAreaElement).value).toBe('Hello Ada')
+  await sendPane.click('Send')
+  await shown!.until(() => server!.sent.length === 1, 'sent')
+  await shown!.until(async () => !(await daemon!.info(thread)).panes?.some((p) => p.id === openedSend.id), 'pane closed on send')
+  await sendPane.unmount()
+
+  // Discard: deletes the draft and closes the pane.
+  const discardId = await makeDraft('Discard test')
+  const openedDiscard = await daemon!.dispatch<{ id: string }>('pane.open', { thread: thread.id, kind: 'email.compose', params: { draft: discardId } })
+  const discardPane = await shown!.render({ pane: { id: openedDiscard.id, kind: 'email.compose', params: { draft: discardId } }, thread: thread.id })
+  await shown!.until(() => Boolean(discardPane.find('.em-compose')), 'discard composer loaded')
+  await discardPane.click('Discard')
+  await shown!.until(() => !server!.emails.some((e) => e.id === discardId), 'draft deleted')
+  await shown!.until(async () => !(await daemon!.info(thread)).panes?.some((p) => p.id === openedDiscard.id), 'pane closed on discard')
+  await discardPane.unmount()
+
+  // Close: keeps the draft and closes the pane.
+  const closeId = await makeDraft('Close test')
+  const openedClose = await daemon!.dispatch<{ id: string }>('pane.open', { thread: thread.id, kind: 'email.compose', params: { draft: closeId } })
+  const closePane = await shown!.render({ pane: { id: openedClose.id, kind: 'email.compose', params: { draft: closeId } }, thread: thread.id })
+  await shown!.until(() => Boolean(closePane.find('.em-compose')), 'close composer loaded')
+  await closePane.click('Close')
+  await shown!.until(async () => !(await daemon!.info(thread)).panes?.some((p) => p.id === openedClose.id), 'pane closed on close')
+  expect(server!.emails.some((e) => e.id === closeId)).toBe(true)
+  await closePane.unmount()
+})
+
+it('email.compose with { to, subject, body } prefills the composer without calling email.draft', async () => {
+  const thread = await start()
+  const beforeCalls = shown!.calls.length
+  const pane = await shown!.render({
+    pane: { id: 'p-prefill', kind: 'email.compose', params: { to: 'bob@example.com', subject: 'Quick note', body: 'See you at 3.' } },
+    thread: thread.id,
+  })
+  await shown!.until(() => Boolean(pane.find('.em-compose')), 'prefilled composer')
+  const inputs = Array.from(pane.container.querySelectorAll('.em-compose input')) as HTMLInputElement[]
+  expect(inputs[0]?.value).toBe('bob@example.com')
+  expect(inputs[2]?.value).toBe('Quick note')
+  expect((pane.find('.em-body') as HTMLTextAreaElement).value).toBe('See you at 3.')
+  expect(shown!.calls.slice(beforeCalls).some((c) => c.method === 'email.draft')).toBe(false)
+})
+
+it('opens Email in narrow mode with { draft } showing the composer instead of the inbox list', async () => {
+  const thread = await start()
+  const { id } = await daemon!.dispatch<{ id: string }>('email.saveDraft', {
+    draft: { to: 'ada@example.com', cc: '', bcc: '', subject: 'Narrow draft', body: 'Draft body', markdown: false, attachments: [], inReplyTo: null, replaces: null },
+  })
+  const origRO = globalThis.ResizeObserver
+  class NarrowResizeObserver {
+    private cb: ResizeObserverCallback
+    constructor(cb: ResizeObserverCallback) { this.cb = cb }
+    observe(target: Element) { this.cb([{ target, contentRect: { width: 500, height: 800 } } as ResizeObserverEntry], this as unknown as ResizeObserver) }
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = NarrowResizeObserver as unknown as typeof ResizeObserver
+  try {
+    const pane = await shown!.render({ pane: { kind: 'email', params: { draft: id } }, thread: thread.id })
+    await shown!.until(() => Boolean(pane.find('.em-compose')), 'composer shown in narrow pane')
+    expect(pane.find('.em-narrow')).not.toBeNull()
+    expect(pane.find('.em-list')).toBeNull()
+    expect((pane.find('.em-body') as HTMLTextAreaElement).value).toBe('Draft body')
+  } finally {
+    globalThis.ResizeObserver = origRO
+  }
+})
