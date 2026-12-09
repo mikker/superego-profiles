@@ -13,6 +13,7 @@ and switched on or off in Settings → Extensions.
 | `image-compression` | Compresses images. |
 | `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
 | `vault` | An Obsidian vault: the vault pane (the notes of the vault set in Settings → Obsidian vault, and one of them), note and graph panes, and tools to search notes and find backlinks. |
+| `gunk` | A self-hosted [Gunk](https://gunk.work) server: tools to publish, edit, share and watch items, and the `gunk` pane to browse them. Set the server and token in Settings → Gunk. |
 
 | Profile | What it is |
 | --- | --- |
