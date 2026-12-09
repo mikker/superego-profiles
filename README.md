@@ -18,7 +18,7 @@ and switched on or off in Settings → Extensions.
 | --- | --- |
 | `default` | The everyday agent, with the Sentry and Paraframe MCP servers. |
 | `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with a line of mine and Sentry. |
-| `10er` | `default` plus 10er's production admin MCP server. |
+| `biz` | `default` plus Help Scout, 10er (`tenner`), Funnymost, and Sentry MCP servers. |
 | `email` | An email assistant: its threads open on the Email pane. |
 | `obsidian` | Works in an Obsidian vault: its threads open on the vault pane; one not started in a vault starts in the one set. |
 
