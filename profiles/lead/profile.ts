@@ -4,7 +4,5 @@ import { defineProfile } from 'superego'
 export default defineProfile({
   extends: 'app:lead',
   description: 'Lead, with my MCP servers',
-  // Until stock app:lead keeps thread-tools: it leaves them out.
-  without: [],
   mcpServers: ['sentry', 'stripe'],
 })
