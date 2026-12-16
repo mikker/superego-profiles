@@ -939,7 +939,7 @@ export default defineUiExtension({
   ...about,
   setup(superego) {
     superego.style(STYLE)
-    superego.pane(PANE, { title: 'Email', icon: EnvelopeIcon, menu: true, component: EmailPane })
+    superego.pane(PANE, { title: 'Email', icon: EnvelopeIcon, menu: true, component: EmailPane, defaultWidth: 1000 })
     superego.pane(COMPOSE_PANE, {
       title: (pane) => pane.title ?? (((pane.params as ComposeParams | undefined)?.subject || '').trim() || 'Compose'),
       icon: PencilSimpleIcon,
