@@ -12,16 +12,14 @@ and switched on or off in Settings → Extensions.
 | `tickets` | The `tickets` pane for a folder's tk tickets. |
 | `image-compression` | Compresses images. |
 | `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
-| `vault` | An Obsidian vault: the vault pane (the notes of the vault set in Settings → Obsidian vault, and one of them), note and graph panes, and tools to search notes and find backlinks. |
 | `gunk` | A self-hosted [Gunk](https://gunk.work) server: tools to publish, edit, share and watch items, and the `gunk` pane to browse them. Set the server and token in Settings → Gunk. |
 
 | Profile | What it is |
 | --- | --- |
-| `default` | The everyday agent, with the Sentry and Paraframe MCP servers. |
-| `lead` | Superego's own Lead (`app:lead`: lanes, the board, merging) with a line of mine and Sentry. |
+| `default` | The everyday agent, with the Sentry, Paraframe and Stripe MCP servers. |
+| `lead` | Superego's own Lead (`app:lead`), with the Sentry and Stripe MCP servers. |
 | `biz` | `default` plus Help Scout, 10er (`tenner`), Funnymost, and Sentry MCP servers. |
 | `email` | An email assistant: its threads open on the Email pane. |
-| `obsidian` | Works in an Obsidian vault: its threads open on the vault pane; one not started in a vault starts in the one set. |
 
 ## Install
 
