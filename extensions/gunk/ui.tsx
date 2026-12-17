@@ -458,7 +458,7 @@ function GunkHeaderChip({ machine, thread }: { machine: MachineEntry; thread: Th
   const watchingCount = watches.length
   const canvasItemId = facts?.canvasItem
 
-  if (!usable(machine) || (!items.length && !watchingCount && !hasCanvas)) return null
+  if (!usable(machine) || (!items.length && !watchingCount)) return null
 
   const openItem = (id: string, title: string) =>
     void dispatch('pane.open', { thread: thread.id, kind: PANE, params: { item: id, title }, title }, { machine: machine.id })
@@ -485,7 +485,7 @@ function GunkHeaderChip({ machine, thread }: { machine: MachineEntry; thread: Th
 
   return (
     <HeaderChip
-      title={latest ? `Gunk: ${latest.title}` : hasCanvas ? 'Share Canvas to Gunk' : `Watching ${watchingCount} Gunk item${watchingCount === 1 ? '' : 's'}`}
+      title={latest ? `Gunk: ${latest.title}` : `Watching ${watchingCount} Gunk item${watchingCount === 1 ? '' : 's'}`}
       menu={
         <>
           {hasCanvas && (
@@ -525,7 +525,7 @@ function GunkHeaderChip({ machine, thread }: { machine: MachineEntry; thread: Th
         </>
       }
     >
-      {watchingCount > 0 ? <BellIcon size={12} /> : hasCanvas && !items.length ? <ShapesIcon size={12} /> : <GlobeIcon size={12} />}
+      {watchingCount > 0 ? <BellIcon size={12} /> : <GlobeIcon size={12} />}
       <span>
         {copiedCanvas
           ? 'Link copied'
@@ -533,9 +533,7 @@ function GunkHeaderChip({ machine, thread }: { machine: MachineEntry; thread: Th
             ? latest.title
             : items.length > 1
               ? `${items.length} Gunk items`
-              : watchingCount > 0
-                ? `Watching ${watchingCount}`
-                : 'Share Canvas'}
+              : `Watching ${watchingCount}`}
       </span>
     </HeaderChip>
   )
