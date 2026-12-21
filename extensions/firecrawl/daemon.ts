@@ -80,7 +80,9 @@ function setup(superego: DaemonApi, options: FirecrawlOptions) {
         const description = typeof item.description === 'string' ? item.description : typeof item.snippet === 'string' ? item.snippet : undefined
         return [{ url, ...(title ? { title } : {}), ...(description ? { description: description.slice(0, 300) } : {}) }]
       })
-      return { output: stringify(data), details: { query, source: where, results } satisfies SearchDetails }
+      // Firecrawl's `additionalResults` repeats the results' pages as summaries, each twice: left out, the model reads the results.
+      const { additionalResults: _, ...rest } = data as typeof data & { additionalResults?: unknown }
+      return { output: stringify(rest), details: { query, source: where, results } satisfies SearchDetails }
     }),
   })
 

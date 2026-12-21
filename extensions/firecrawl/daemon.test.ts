@@ -16,7 +16,8 @@ let before: string | undefined
 beforeEach(() => { before = process.env.FIRECRAWL_API_KEY; delete process.env.FIRECRAWL_API_KEY })
 afterEach(() => { if (before !== undefined) process.env.FIRECRAWL_API_KEY = before; vi.restoreAllMocks() })
 
-const SEARCH = { success: true, data: { web: [{ url: 'https://superego.dev', title: 'Superego', description: 'Make your own agent harness.' }] } }
+const WEB = [{ url: 'https://superego.dev', title: 'Superego', description: 'Make your own agent harness.' }]
+const SEARCH = { success: true, data: { web: WEB, additionalResults: [{ type: 'vertical', data: { url: 'https://superego.dev', summary: 'Long' }, summary: 'Long' }] } }
 
 const answer: Handler = ({ method, path }) => {
   if (path === '/v2/search') return { body: SEARCH }
@@ -55,7 +56,8 @@ it('reaches the agent only once loaded, and searches with the key from the login
 
     const calls = await daemon.toolCalls(thread)
     expect(calls[1]).toMatchObject({ name: 'firecrawl_search', result: { isError: false } })
-    expect(JSON.parse(calls[1]!.result!.text)).toEqual(SEARCH.data)
+    // Firecrawl's additionalResults (the pages again, as summaries) left out.
+    expect(JSON.parse(calls[1]!.result!.text)).toEqual({ web: WEB })
     expect(api.seen).toEqual([{ method: 'POST', path: '/v2/search', auth: `Bearer ${KEY}`, body: { query: 'superego', limit: 1, sources: ['web'], timeout: 30_000 } }])
     expect(detailsOf(all, 'firecrawl_search')).toEqual({ query: 'superego', source: 'web', results: [{ url: 'https://superego.dev', title: 'Superego', description: 'Make your own agent harness.' }] })
   } finally {
