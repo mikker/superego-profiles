@@ -26,6 +26,12 @@ export function submissionsOf(value: unknown): Submission[] {
   return []
 }
 
+/** How many array elements at a bound path have no `id`, so aren't entries (0 for an object). */
+export function entriesWithoutId(value: unknown): number {
+  if (!Array.isArray(value)) return 0
+  return value.filter((e) => !(e && typeof e === 'object' && !Array.isArray(e) && typeof (e as Record<string, unknown>).id === 'string' && (e as Record<string, unknown>).id)).length
+}
+
 /** One submission in the value at the bound path, or undefined: gone (withdrawn) or never there. */
 export function submissionIn(value: unknown, id: string): Submission | undefined {
   return submissionsOf(value).find((s) => s.id === id)
@@ -36,7 +42,7 @@ const unescape = (token: string) => token.replace(/~1/g, '/').replace(/~0/g, '~'
 /**
  * The submission IDs an op at `opPath` names under the bound `path`, as far as the op says (for attribution): the
  * next segment below the path, or the keys of an object merged or set at the path itself. An array push or a root
- * write names none: the re-read finds those.
+ * write names none: the re-read finds those. A push names the `id` of what it appends.
  */
 export function submissionIdsOfOp(path: string, opPath: string, op: string, value: unknown): string[] {
   const base = path === '/' ? '' : path
@@ -47,6 +53,9 @@ export function submissionIdsOfOp(path: string, opPath: string, op: string, valu
   }
   if (at === base && (op === 'merge' || op === 'set') && value && typeof value === 'object' && !Array.isArray(value)) {
     return Object.keys(value)
+  }
+  if (at === base && (op === 'push' || op === 'append') && value && typeof value === 'object' && typeof (value as Record<string, unknown>).id === 'string') {
+    return [(value as Record<string, unknown>).id as string]
   }
   return []
 }

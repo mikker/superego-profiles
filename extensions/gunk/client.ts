@@ -79,7 +79,8 @@ export class GunkClient {
         signal: opts.signal,
       })
     } catch (e) {
-      throw new GunkApiError(0, 'network', `Cannot reach ${this.baseUrl}: ${(e as Error).message}`)
+      // No URL in the message: it can reach the agent as a tool error.
+      throw new GunkApiError(0, 'network', (e as Error).message || 'network error')
     }
     if (res.status >= 200 && res.status < 300) return res
     throw await toGunkError(res)

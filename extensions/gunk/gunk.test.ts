@@ -1,7 +1,7 @@
 // Daemon tests for the gunk extension, against a fake Gunk host: helpers; tools and what reaches the transcript;
 // references (close, restart, reopen, mention, two servers, missing server, offline, denied, gone, forget); project pins
 // and forks; watches resumed after a restart and re-read after a reconnect; bindings (review, dedupe, delivery, revoke).
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -203,12 +203,12 @@ function makeFakeGunk() {
     }
 
     if (method === 'POST' && rest === '/share') {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { linkAccess?: GunkItemMeta['linkAccess'] }
-      if (body.linkAccess) {
-        rec.meta.linkAccess = body.linkAccess
+      const body = JSON.parse(String(init?.body ?? '{}')) as { linkAccess?: GunkItemMeta['linkAccess']; rotate?: string }
+      if (body.linkAccess || body.rotate) {
+        if (body.linkAccess) rec.meta.linkAccess = body.linkAccess
         rec.meta.accessVersion += 1
-        rec.meta.viewToken = body.linkAccess === 'none' ? null : `${rec.meta.id}.view${rec.meta.accessVersion}`
-        rec.meta.editToken = body.linkAccess === 'write' ? `${rec.meta.id}.edit${rec.meta.accessVersion}` : null
+        rec.meta.viewToken = rec.meta.linkAccess === 'none' ? null : `${rec.meta.id}.view${rec.meta.accessVersion}`
+        rec.meta.editToken = rec.meta.linkAccess === 'write' ? `${rec.meta.id}.edit${rec.meta.accessVersion}` : null
       }
       return Response.json({
         item: rec.meta,
@@ -868,3 +868,227 @@ function setAtData(rec: Rec, ptr: string, value: unknown) {
   setAt(rec.data, ptr, () => value)
   rec.meta.dataRev += 1
 }
+
+/** A thread with an item bound at `/requests`, its binding's socket open: for the review fixes' tests. */
+async function bound(opts: { model?: TestDaemonOptions['model']; data?: Record<string, unknown>; fake?: Fake } = {}) {
+  const fake = opts.fake ?? makeFakeGunk()
+  const rec = fake.create(A, { title: 'Form', linkAccess: 'write', data: opts.data ?? { requests: {} } })
+  const sockets: FakeSocket[] = []
+  const daemon = await start(fake, { sockets, model: opts.model ?? [say('unexpected')] })
+  const thread = await daemon.thread()
+  const alias = (await daemon.call<GunkOpenView>('gunk.open', { target: rec.meta.id, thread: thread.id })).ref!.alias
+  const { binding } = await daemon.dispatch<{ binding: string }>('gunk.bind', { thread: thread.id, ref: alias, path: '/requests' })
+  await daemon.until(() => sockets.length === 1, 'binding socket')
+  sockets[0]!.emitOpen(rec.meta.dataRev)
+  const submit = (id: string, actor = 'guest:ab12cd34') => {
+    setAtData(rec, `/requests/${id}`, { text: `please ${id}` })
+    sockets.at(-1)!.emitMessage({ type: 'op', dataRev: rec.meta.dataRev, op: 'set', path: `/requests/${id}`, value: {}, actor })
+  }
+  return { fake, rec, sockets, daemon, thread, alias, binding, submit }
+}
+
+const count = (text: string, part: string) => text.split(part).length - 1
+
+describe('review fixes', () => {
+  it('two Sends at once deliver the entry once', async () => {
+    const { daemon, thread, binding, submit } = await bound({ model: [say('Got it once.'), say('Got it twice.')] })
+    submit('r1')
+    await until(daemon, thread.id, (s) => s.reviews?.length === 1, 'r1 pending')
+    const both = await Promise.allSettled([
+      daemon.dispatch('gunk.deliver', { thread: thread.id, binding, submission: 'r1' }),
+      daemon.dispatch('gunk.deliver', { thread: thread.id, binding, submission: 'r1' }),
+    ])
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1)
+    await daemon.idle(thread.id)
+    await wait(100)
+    const transcript = await daemon.transcript(thread.id)
+    expect(count(transcript, 'Review entry r1')).toBe(1)
+    expect(transcript).not.toContain('Got it twice.')
+  })
+
+  it('an entry of unknown origin is blocked once the edit link is revoked, and any entry once a link is rotated', async () => {
+    const { daemon, thread, binding, alias, rec, sockets } = await bound()
+    // Found by a re-read after a reconnect: no op said who wrote it.
+    setAtData(rec, '/requests/r1', { text: 'from nowhere' })
+    sockets[0]!.emitClose(1012, 'restart')
+    await daemon.until(() => sockets.length === 2, 'reconnected')
+    sockets[1]!.emitOpen(rec.meta.dataRev)
+    const st = await until(daemon, thread.id, (s) => s.reviews?.length === 1, 'r1 pending')
+    expect(st.reviews![0]!.actor).toBe('unknown')
+    await daemon.dispatch('gunk.share', { item: alias, linkAccess: 'none', thread: thread.id })
+    await expect(daemon.dispatch('gunk.deliver', { thread: thread.id, binding, submission: 'r1' })).rejects.toThrow(/revoked/)
+
+    // A guest's entry, then the edit link rotated: still `write`, but not the link it came through.
+    await daemon.dispatch('gunk.share', { item: alias, linkAccess: 'write', thread: thread.id })
+    setAtData(rec, '/requests/r2', { text: 'via the old link' })
+    sockets[1]!.emitMessage({ type: 'op', dataRev: rec.meta.dataRev, op: 'set', path: '/requests/r2', value: {}, actor: 'guest:ab12cd34' })
+    await until(daemon, thread.id, (s) => s.reviews?.some((r) => r.submission === 'r2') ?? false, 'r2 pending')
+    await daemon.dispatch('gunk.share', { item: alias, rotate: 'edit', thread: thread.id })
+    await expect(daemon.dispatch('gunk.deliver', { thread: thread.id, binding, submission: 'r2' })).rejects.toThrow(/rotated/)
+    expect(await daemon.transcript(thread.id)).not.toContain('Review entry')
+  })
+
+  it('a thread’s shell gets no share links or capabilities: the actions that answer them are the window’s', async () => {
+    const fake = makeFakeGunk()
+    const rec = fake.create(A, { title: 'Shared', linkAccess: 'write' })
+    const daemon = await start(fake)
+    const thread = await daemon.thread()
+    const alias = (await daemon.call<GunkOpenView>('gunk.open', { target: rec.meta.id, thread: thread.id })).ref!.alias
+    const fromShell = (id: string, params: Record<string, unknown>) => daemon.call('action.run', { id, params, exposure: 'cli' })
+    await expect(fromShell('gunk.share', { item: alias, linkAccess: 'write', thread: thread.id })).rejects.toThrow()
+    await expect(fromShell('gunk.shareCanvas', { thread: thread.id, board: {} })).rejects.toThrow()
+    // Every action a shell may run answers no URL or token.
+    const watched = await fromShell('gunk.watch', { thread: thread.id, item: alias })
+    expect(JSON.stringify(watched)).not.toMatch(SECRETS)
+    // The window still gets them.
+    const shared = await daemon.dispatch<{ editUrl: string | null; item: Record<string, unknown> }>('gunk.share', { item: alias, linkAccess: 'write', thread: thread.id })
+    expect(shared.editUrl).toContain('/s/')
+    expect(shared.item).not.toHaveProperty('editToken')
+  })
+
+  it('the agent’s own write to a watched path doesn’t wake the thread after a restart', async () => {
+    const fake = makeFakeGunk()
+    const sockets: FakeSocket[] = []
+    const daemon = await start(fake, {
+      sockets,
+      model: [
+        callTool('gunk_create', { title: 'Board', slug: 'board', data: { submitted: false } }),
+        callTool('gunk_watch', { item: 'board', pointer: '/submitted' }),
+        say('Watching.'),
+        callTool('gunk_data_patch', { item: 'board', op: 'set', pointer: '/submitted', value: true }),
+        say('Submitted.'),
+      ],
+    })
+    const thread = await daemon.thread('Watch it')
+    await daemon.until(async () => Boolean((await stateOf(daemon, thread.id)).watches?.[0]?.seen), 'baseline seen')
+    await daemon.send(thread.id, 'Submit it')
+    await daemon.restart({ model: [say('WOKEN BY MY OWN WRITE')] })
+    await daemon.until(() => sockets.length >= 2, 'watch resumed')
+    await wait(200)
+    expect(await daemon.transcript(thread.id)).not.toContain('WOKEN BY MY OWN WRITE')
+  })
+
+  it('past a thousand entries, old ones never come back for review', async () => {
+    const requests = Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`r${i}`, { n: i }]))
+    const { daemon, thread, submit, sockets, rec } = await bound({ data: { requests } })
+    submit('new1')
+    await until(daemon, thread.id, (s) => (s.reviews?.length ?? 0) >= 1, 'new1 pending')
+    sockets[0]!.emitClose(1012, 'restart')
+    await daemon.until(() => sockets.length === 2, 'reconnected')
+    setAtData(rec, '/unrelated', 1)
+    sockets[1]!.emitOpen(rec.meta.dataRev)
+    await wait(150)
+    expect((await stateOf(daemon, thread.id)).reviews?.map((r) => r.submission)).toEqual(['new1'])
+  })
+
+  it('a handoff takes its bindings along: new entries reach the successor, the old socket closes', async () => {
+    const { daemon, thread, sockets, rec } = await bound({ model: 'echo' })
+    const { thread: next } = await daemon.dispatch<{ thread: string }>('thread.handoff', { thread: thread.id })
+    await daemon.idle(next)
+    await daemon.until(() => sockets.length === 2 && sockets[0]!.closed, 'binding moved to the successor')
+    sockets[1]!.emitOpen(rec.meta.dataRev)
+    setAtData(rec, '/requests/r1', { text: 'after the handoff' })
+    sockets[1]!.emitMessage({ type: 'op', dataRev: rec.meta.dataRev, op: 'set', path: '/requests/r1', value: {}, actor: 'guest:ab12cd34' })
+    const st = await until(daemon, next, (s) => s.reviews?.length === 1, 'r1 for review in the successor')
+    expect(st.bindings?.[0]).toMatchObject({ state: 'active', thread: next })
+    const reg = JSON.parse(await readFile(join(daemon.dataDir, 'extensions', 'gunk', 'refs.json'), 'utf8')) as { active: string[] }
+    expect(reg.active).toContain(next)
+    expect(reg.active).not.toContain(thread.id)
+  })
+
+  it('a watch never reconnects to another server’s item with the same ID, nor Canvas sync write to it', async () => {
+    const fake = makeFakeGunk()
+    const onA = fake.create(A, { title: 'On A' })
+    const onB = fake.create(B, { title: 'On B, same ID' })
+    expect(onB.meta.id).toBe(onA.meta.id)
+    const sockets: FakeSocket[] = []
+    const daemon = await start(fake, { sockets })
+    const thread = await daemon.thread()
+    const alias = (await daemon.call<GunkOpenView>('gunk.open', { target: onA.meta.id, thread: thread.id })).ref!.alias
+    await daemon.dispatch('gunk.watch', { thread: thread.id, item: alias })
+    await daemon.until(() => sockets.length === 1, 'watching')
+    sockets[0]!.emitOpen(1)
+    await daemon.dispatch('settings.set', { key: KEY.url, value: B })
+    sockets[0]!.emitClose(1012, 'restart')
+    await daemon.until(async () => ((await stateOf(daemon, thread.id)).watches ?? []).length === 0, 'watch stopped')
+    expect(sockets.filter((s) => s.url.includes('gunk-b'))).toEqual([])
+
+    // Canvas: shared on A, then shared again with B configured: B's item of that ID is left alone.
+    await daemon.dispatch('settings.set', { key: KEY.url, value: A })
+    const first = await daemon.dispatch<CanvasSyncResult>('gunk.shareCanvas', { thread: thread.id, board: { rounds: [] } })
+    await daemon.dispatch('settings.set', { key: KEY.url, value: B })
+    const bItem = fake.create(B, { title: 'B, same ID as the board' })
+    expect(bItem.meta.id).toBe(first.item.id)
+    const second = await daemon.dispatch<CanvasSyncResult>('gunk.shareCanvas', { thread: thread.id, board: { rounds: [] } })
+    expect(second.created).toBe(true)
+    expect(fake.get(B, first.item.id)!.files.size).toBe(0)
+  })
+
+  it('a listing beside binds loses no thread from the index', async () => {
+    const fake = makeFakeGunk()
+    const one = fake.create(A, { title: 'One', data: { requests: {} } })
+    const two = fake.create(A, { title: 'Two', data: { requests: {} } })
+    const daemon = await start(fake)
+    const t1 = await daemon.thread()
+    const t2 = await daemon.thread()
+    await Promise.all([
+      daemon.dispatch('gunk.bind', { thread: t1.id, ref: one.meta.id, path: '/requests' }),
+      daemon.call('gunk.mentionables', {}),
+      daemon.dispatch('gunk.bind', { thread: t2.id, ref: two.meta.id, path: '/requests' }),
+      daemon.call('gunk.list', {}),
+      daemon.call('gunk.mentionables', { thread: t1.id }),
+    ])
+    await daemon.restart()
+    const reg = JSON.parse(await readFile(join(daemon.dataDir, 'extensions', 'gunk', 'refs.json'), 'utf8')) as { active: string[] }
+    expect(reg.active.sort()).toEqual([t1.id, t2.id].sort())
+  })
+
+  it('a tool error when Gunk is unreachable names no URL', async () => {
+    const fake = makeFakeGunk()
+    const rec = fake.create(A, { title: 'Doc' })
+    const daemon = await start(fake, { model: [callTool('gunk_get', { item: rec.meta.id }), say('Hm.')] })
+    fake.state.offline = true
+    const thread = await daemon.thread('Read it')
+    const [call] = await daemon.toolCalls(thread.id)
+    expect(call?.result?.isError).toBe(true)
+    expect(call?.result?.text).not.toMatch(SECRETS)
+  })
+
+  it('a binding that couldn’t read Gunk says so and tries again on its own', async () => {
+    const { daemon, thread, fake, submit } = await bound()
+    fake.state.offline = true
+    submit('r1')
+    await daemon.waitFor(thread.id, async () => (await daemon.transcript(thread.id)).includes('Can’t read new entries'), 'told')
+    fake.state.offline = false
+    // No further event: the retry finds it.
+    await until(daemon, thread.id, (s) => s.reviews?.length === 1, 'found on retry')
+  })
+
+  it('stopping a binding stops what waited for review from counting as waiting', async () => {
+    const { daemon, thread, binding, submit } = await bound()
+    submit('r1')
+    await until(daemon, thread.id, (s) => s.reviews?.length === 1, 'r1 pending')
+    expect((await daemon.info(thread.id)).facts?.waiting).toBe(1)
+    await daemon.dispatch('gunk.unbind', { thread: thread.id, binding })
+    await daemon.waitFor(thread.id, (info) => !info.facts?.waiting, 'nothing waiting')
+    expect((await stateOf(daemon, thread.id)).reviews?.[0]).toMatchObject({ state: 'blocked' })
+  })
+
+  it('an entry the agent writes under a bound path never comes up for review', async () => {
+    const fake = makeFakeGunk()
+    const rec = fake.create(A, { title: 'Form', linkAccess: 'write', data: { requests: {} } })
+    const sockets: FakeSocket[] = []
+    const daemon = await start(fake, { sockets, model: [callTool('gunk_data_patch', { item: rec.meta.id, op: 'merge', pointer: '/requests/agent1', value: { by: 'agent' } }), say('Added one.')] })
+    const thread = await daemon.thread()
+    await daemon.call<GunkOpenView>('gunk.open', { target: rec.meta.id, thread: thread.id })
+    await daemon.dispatch('gunk.bind', { thread: thread.id, ref: rec.meta.id, path: '/requests' })
+    await daemon.until(() => sockets.length === 1, 'binding socket')
+    sockets[0]!.emitOpen(rec.meta.dataRev)
+    await daemon.send(thread.id, 'Add an entry')
+    setAtData(rec, '/requests/g1', { by: 'guest' })
+    sockets[0]!.emitMessage({ type: 'op', dataRev: rec.meta.dataRev, op: 'set', path: '/requests/g1', value: {}, actor: 'guest:ab12cd34' })
+    await until(daemon, thread.id, (s) => (s.reviews?.length ?? 0) >= 1, 'g1 pending')
+    await wait(80)
+    expect((await stateOf(daemon, thread.id)).reviews?.map((r) => r.submission)).toEqual(['g1'])
+  })
+})

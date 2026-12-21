@@ -427,7 +427,10 @@ function GunkPane({ machine, thread, pane }: PaneProps) {
     insertInComposer({ machine: machine.id, thread: thread.id }, `${words.join(' ')} `)
   }
 
-  const bind = () => pointer ? run(() => dispatch('gunk.bind', { thread: thread.id, ref: ref.alias, path: pointer }, { machine: machine.id })) : undefined
+  const bind = () => pointer ? run(async () => {
+    const res = await dispatch('gunk.bind', { thread: thread.id, ref: ref.alias, path: pointer }, { machine: machine.id }) as { withoutId?: number }
+    if (res.withoutId) setActionError(`${res.withoutId} element${res.withoutId === 1 ? '' : 's'} there without an \`id\` won’t come up for review`)
+  }) : undefined
 
   async function onCopy(kind: 'view' | 'edit', url: string | null) {
     if (!url) return

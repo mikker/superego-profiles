@@ -33,16 +33,22 @@ fresh capability each time it opens one.
   (the server's `hello` revision past the last seen).
 - **Bindings** are the user's: in the Data tab, **Take new entries here** on a path such as `/requests`. Each new entry
   (an object key, or an array element with an `id`) comes up once for review, with a notice and in the pane; nothing
-  reaches the agent until **Send to thread**, which checks Gunk again first (still accessible, still there, a guest's
-  edit link not revoked) and passes the entry on as quoted data from an unverified editor. Deduplicated by binding and
-  entry ID; ordinary edits, replays and the agent's own replies start no turn. A binding stops on unbind, revoked
-  access, deletion, the thread archived or the extension switched off, and never resumes on its own.
+  reaches the agent until **Send to thread**, which claims it (two clicks send once) and checks Gunk again first: still
+  accessible, still there, and for anyone but a Gunk account (a guest, or a writer no op named) sharing still `write`
+  at the access version it came in under, so a revoked or rotated link blocks it. It's passed on as quoted data from
+  an unverified editor. Deduplicated by binding and entry ID (seen IDs are those still at the path, never capped);
+  ordinary edits, replays and the agent's own writes start no turn. A read that can't reach Gunk is said once and
+  retried, backing off to a minute. A binding stops on unbind, revoked access, deletion, a server change, the thread
+  archived or the extension switched off, and never resumes on its own; what waited for review is then blocked. A
+  handoff takes bindings and watches to the successor.
 - **Ask about this** (the pane header) puts `@gunk:g_…` in the composer, with the Data tab's path or the Doc tab's
   selection.
 
 ## Features
 
 - **Agent tools**: `gunk_create`, `gunk_push`, `gunk_get`, `gunk_text_replace`, `gunk_data_patch`, `gunk_share`, `gunk_watch`, `gunk_unwatch`, `gunk_open_pane`
+- **Share links stay in the window**: `gunk.share` and `gunk.shareCanvas`, which answer links and capabilities, are
+  the window's actions only, never a thread's shell's (`superego do`).
 - **`gunk` pane**: an item browser (this thread's references, the project's pin, the server's items); an item's
   **App / Doc / Data / History** tabs, sharing, watch, pin and bindings
 - **Thread awareness**: `@gunk:` mentions, the pane's Add to message, a header chip, a pane suggestion, and links to

@@ -142,6 +142,8 @@ export type GunkRef = {
 /** A watch the agent (or the pane) started, kept so it resumes after a restart on the daemon that started it. */
 export type WatchSpec = {
   key: string
+  /** The thread it runs for, as this daemon started it (a handoff moves the state, and it follows). */
+  thread?: string
   alias: string
   server: string
   item: string
@@ -160,6 +162,8 @@ export type WatchSpec = {
 /** The user's explicit binding of a data path in an item to this thread: new entries there come up for review. */
 export type Binding = {
   id: string
+  /** The thread it runs for, as this daemon started it (a handoff moves the state, and it follows). */
+  thread?: string
   alias: string
   server: string
   item: string
@@ -168,7 +172,7 @@ export type Binding = {
   state: 'active' | 'stopped'
   stopped?: string
   seenRev: number
-  /** Submission IDs already seen (deduplication by binding and submission ID). */
+  /** IDs of the entries at the path already seen (deduplication by binding and ID): those still there, uncapped. */
   seen: string[]
   createdAt: number
 }
@@ -183,10 +187,13 @@ export type Review = {
   at: number
   state: ReviewState
   why?: string
+  /** The item's access version when it came in: a link revoked or rotated since then blocks sending it. */
+  access?: number
 }
 
 export type GunkThreadState = {
   refs: GunkRef[]
+  /** The shared Canvas board's reference (its alias; an item ID in earlier versions). */
   canvasItem?: string
   syncedGuestMarks?: string[]
   watches?: WatchSpec[]

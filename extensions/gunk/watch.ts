@@ -18,7 +18,7 @@ export type WatchEvent =
   | { kind: 'data'; item: string; title: string; op: string; path: string; dataRev: number; actor: string; value?: unknown }
   | { kind: 'text'; item: string; title: string; textRev: number; actor: string }
   | { kind: 'resync'; item: string; title: string; fromRev: number; dataRev: number }
-  | { kind: 'gone'; item: string; title: string; reason: string; status: 'denied' | 'gone' }
+  | { kind: 'gone'; item: string; title: string; reason: string; status: 'denied' | 'gone' | 'missing-server' }
 
 export type StartWatchOpts = {
   threadId: string
@@ -143,6 +143,14 @@ export class WatchManager {
         capUrl = cap.url
       } catch (e) {
         if (closed || opts.signal.aborted) return
+        // The client refuses a server other than the watch's own (the configured one changed): final, never another's item.
+        if ((e as { kind?: unknown }).kind === 'missing_server') {
+          entry.status = 'error'
+          entry.lastError = (e as Error).message
+          opts.onEvent({ ...entry }, { kind: 'gone', item: opts.item, title: opts.title, reason: (e as Error).message, status: 'missing-server' })
+          stop()
+          return
+        }
         if (e instanceof GunkApiError && (e.status === 404 || e.status === 410 || e.status === 403 || e.status === 401)) {
           entry.status = 'error'
           entry.lastError = e.message
