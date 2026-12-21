@@ -1,6 +1,6 @@
-// WebSocket watcher for Gunk items: maintains one _ws connection per (thread, item), re-mints owner capabilities on
-// close/fencing (4003), filters events by JSON pointer, and emits daemon-safe summaries without forwarding untrusted
-// guest content directly.
+// WebSocket watcher for Gunk items: one _ws connection per (thread, key), bound to this daemon. Re-mints owner
+// capabilities on close/fencing (4003), filters events by JSON pointer, and after a reconnect compares the `hello`
+// revision with the last one seen, so changes made while it was away come up as a `resync` to re-read.
 import { GunkApiError, type GunkClient } from './client.ts'
 import { pointerMatches, type WatchEntry } from './shared.ts'
 
@@ -17,11 +17,16 @@ export type WebSocketFactory = (url: string) => WebSocketLike
 export type WatchEvent =
   | { kind: 'data'; item: string; title: string; op: string; path: string; dataRev: number; actor: string; value?: unknown }
   | { kind: 'text'; item: string; title: string; textRev: number; actor: string }
-  | { kind: 'gone'; item: string; title: string; reason: string }
+  | { kind: 'resync'; item: string; title: string; fromRev: number; dataRev: number }
+  | { kind: 'gone'; item: string; title: string; reason: string; status: 'denied' | 'gone' }
 
 export type StartWatchOpts = {
   threadId: string
+  /** What it's kept by in the thread: the item's ID unless given (a binding's watch has its own). */
+  key?: string
   item: string
+  /** The data revision already seen, if any: a `hello` past it says changes were missed. */
+  sinceRev?: number
   title: string
   pointer: string | null
   wake: boolean
@@ -48,18 +53,20 @@ type ActiveWatch = {
 export class WatchManager {
   private readonly byThread = new Map<string, Map<string, ActiveWatch>>()
 
-  list(threadId: string): WatchEntry[] {
+  /** A thread's watches, with each one's key. */
+  list(threadId: string): (WatchEntry & { key: string })[] {
     const map = this.byThread.get(threadId)
     if (!map) return []
-    return [...map.values()].map((w) => ({ ...w.entry }))
+    return [...map.entries()].map(([key, w]) => ({ ...w.entry, key }))
   }
 
-  has(threadId: string, item: string): boolean {
-    return this.byThread.get(threadId)?.has(item) ?? false
+  has(threadId: string, key: string): boolean {
+    return this.byThread.get(threadId)?.has(key) ?? false
   }
 
   start(opts: StartWatchOpts): WatchEntry {
-    this.stop(opts.threadId, opts.item)
+    const key = opts.key ?? opts.item
+    this.stop(opts.threadId, key)
     const entry: WatchEntry = {
       item: opts.item,
       title: opts.title,
@@ -76,6 +83,7 @@ export class WatchManager {
     let ws: WebSocketLike | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     let backoff = INITIAL_BACKOFF_MS
+    let lastDataRev: number | null = opts.sinceRev ?? null
 
     const stop = () => {
       if (closed) return
@@ -89,8 +97,8 @@ export class WatchManager {
         ws = null
       }
       const map = this.byThread.get(opts.threadId)
-      if (map?.get(opts.item)?.stop === stop) {
-        map.delete(opts.item)
+      if (map?.get(key)?.stop === stop) {
+        map.delete(key)
         if (map.size === 0) this.byThread.delete(opts.threadId)
       }
       opts.onChange()
@@ -104,7 +112,7 @@ export class WatchManager {
       map = new Map()
       this.byThread.set(opts.threadId, map)
     }
-    map.set(opts.item, { entry, stop })
+    map.set(key, { entry, stop })
     opts.onChange()
 
     const subscribeParts: string[] = []
@@ -138,7 +146,8 @@ export class WatchManager {
         if (e instanceof GunkApiError && (e.status === 404 || e.status === 410 || e.status === 403 || e.status === 401)) {
           entry.status = 'error'
           entry.lastError = e.message
-          opts.onEvent({ ...entry }, { kind: 'gone', item: opts.item, title: opts.title, reason: e.message })
+          const status = e.status === 401 || e.status === 403 ? 'denied' : 'gone'
+          opts.onEvent({ ...entry }, { kind: 'gone', item: opts.item, title: opts.title, reason: e.message, status })
           stop()
           return
         }
@@ -157,27 +166,12 @@ export class WatchManager {
       }
       ws = socket
 
-      // Wait for open + catch up: after a 4003 reconnect (e.g. user changed sharing), check current state once.
-      let sawFirstConnect = false
       socket.onopen = () => {
         if (closed || ws !== socket) return
-        const isReconnect = sawFirstConnect
-        sawFirstConnect = true
         backoff = INITIAL_BACKOFF_MS
         entry.status = 'connected'
         entry.lastError = undefined
         opts.onChange()
-        if (isReconnect && opts.onData) {
-          opts.onEvent({ ...entry }, {
-            kind: 'data',
-            item: opts.item,
-            title: opts.title,
-            op: 'reconnect',
-            path: opts.pointer || '/',
-            dataRev: 0,
-            actor: 'system:reconnect',
-          })
-        }
       }
 
       socket.onmessage = (ev) => {
@@ -194,6 +188,16 @@ export class WatchManager {
         } catch {
           return
         }
+        if (msg.type === 'hello') {
+          // Every (re)connect starts with the current revision: past the last one seen, something was missed.
+          const rev = typeof msg.dataRev === 'number' ? msg.dataRev : null
+          if (rev !== null && lastDataRev !== null && rev > lastDataRev && opts.onData) {
+            opts.onEvent({ ...entry }, { kind: 'resync', item: opts.item, title: opts.title, fromRev: lastDataRev, dataRev: rev })
+          }
+          if (rev !== null) lastDataRev = Math.max(lastDataRev ?? 0, rev)
+          return
+        }
+        if (msg.type === 'op' && typeof msg.dataRev === 'number') lastDataRev = Math.max(lastDataRev ?? 0, msg.dataRev)
         if (msg.type === 'op' && opts.onData) {
           const opPath = typeof msg.path === 'string' ? msg.path : ''
           const opName = typeof msg.op === 'string' ? msg.op : 'op'
@@ -236,6 +240,7 @@ export class WatchManager {
             item: opts.item,
             title: opts.title,
             reason: ev.reason || 'item deleted or expired',
+            status: 'gone',
           })
           stop()
           return
@@ -248,11 +253,12 @@ export class WatchManager {
     return { ...entry }
   }
 
-  stop(threadId: string, item?: string): boolean {
+  /** Stop one watch by its key (an item's ID, or a binding's), or all of a thread's. */
+  stop(threadId: string, key?: string): boolean {
     const map = this.byThread.get(threadId)
     if (!map) return false
-    if (item !== undefined) {
-      const active = map.get(item)
+    if (key !== undefined) {
+      const active = map.get(key)
       if (!active) return false
       active.stop()
       return true

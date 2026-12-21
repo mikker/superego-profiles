@@ -39,17 +39,14 @@ export class GunkClient {
   readonly baseUrl: string
   private readonly token: string
   private readonly fetchImpl: FetchLike
-  private readonly threadId?: string
   constructor(
     baseUrl: string,
     token: string,
     fetchImpl: FetchLike = fetch,
-    threadId?: string,
   ) {
     this.baseUrl = normalizeBaseUrl(baseUrl)
     this.token = token
     this.fetchImpl = fetchImpl
-    this.threadId = threadId
   }
 
   url(path: string, query?: RequestOpts['query']): string {
@@ -61,13 +58,11 @@ export class GunkClient {
   }
 
   async request(method: string, path: string, opts: RequestOpts = {}): Promise<Response> {
+    // Gunk's own attribution names the client; no thread ID goes with it (a reference never leaves a backlink in an item).
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.token}`,
       'Gunk-Harness': 'superego',
       ...opts.headers,
-    }
-    if (this.threadId && /^[\x21-\x7e]{1,128}$/.test(this.threadId)) {
-      headers['Gunk-Thread'] = this.threadId
     }
     let body: BodyInit | null = opts.body instanceof Uint8Array ? new Blob([opts.body as BlobPart]) : (opts.body ?? null)
     if (opts.json !== undefined) {

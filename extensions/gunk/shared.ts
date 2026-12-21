@@ -2,18 +2,24 @@
 
 export const about = {
   name: 'gunk',
-  version: '0.2.0',
-  api: '^5.31',
+  version: '0.3.0',
+  api: '^5.74',
   title: 'Gunk',
   description: 'Share artifacts, mini-apps, notes and live JSON stores on a self-hosted Gunk server.',
   panes: {
-    gunk: 'a Gunk item rendered live beside the thread (App/Doc/Data/History tabs, share & watch controls), or an item browser when opened with no item. Params: { item?: "<id-or-slug>", title?, tab?: "app"|"doc"|"data"|"history" }.',
+    gunk: 'a Gunk item rendered live beside the thread (App/Doc/Data/History tabs, share & watch controls), or an item browser when opened with no item. Params: { ref?: "<g_ alias>", item?: "<id-or-slug>", title?, tab?: "app"|"doc"|"data"|"history" }.',
   },
 }
 
 export const PANE = 'gunk'
 export const MENTION = 'gunk'
 export const WATCHES_VALUE = 'gunk.watches'
+/** The thread's references, bindings and reviews (its `state`, published per thread). */
+export const REFS_VALUE = 'gunk.refs'
+/** The project setting holding one optional pinned reference (`{ server, item }`: no URL, no title). */
+export const PIN_SETTING = 'gunkPin'
+/** A reference's short opaque alias, as mentions and pane params name it: `g_` and 8 base32 letters. */
+export const ALIAS_RE = /^g_[a-z2-7]{8}$/
 export const DEFAULT_URL = 'https://gunk.work'
 
 export const KEY = {
@@ -52,6 +58,8 @@ export type GunkItemMeta = {
 }
 
 export type GunkIndexRow = {
+  /** Its alias on this machine's server (added by the daemon). */
+  ref?: string
   id: string
   slug: string | null
   title: string
@@ -118,20 +126,99 @@ export type WatchEntry = {
   lastError?: string
 }
 
-export type ThreadItemRef = {
-  id: string
-  slug: string | null
+/**
+ * A thread's reference to a Gunk item: which server (a key derived from its origin, never the URL) and which item
+ * (its canonical ID), with a short opaque alias for mentions. No URL, token or capability is ever kept.
+ */
+export type GunkRef = {
+  alias: string
+  server: string
+  item: string
   title: string
-  linkAccess: LinkAccess
-  hasIndexHtml: boolean
-  updatedAt: string
+  app: boolean
+  at: number
 }
 
+/** A watch the agent (or the pane) started, kept so it resumes after a restart on the daemon that started it. */
+export type WatchSpec = {
+  key: string
+  alias: string
+  server: string
+  item: string
+  machine: string
+  pointer: string | null
+  wake: boolean
+  onData: boolean
+  onText: boolean
+  inline?: boolean
+  quickPrompt?: string
+  canvasSync?: boolean
+  /** A digest of the watched value as last seen, so a restart or reconnect tells a real change from none. */
+  seen?: string
+}
+
+/** The user's explicit binding of a data path in an item to this thread: new entries there come up for review. */
+export type Binding = {
+  id: string
+  alias: string
+  server: string
+  item: string
+  path: string
+  machine: string
+  state: 'active' | 'stopped'
+  stopped?: string
+  seenRev: number
+  /** Submission IDs already seen (deduplication by binding and submission ID). */
+  seen: string[]
+  createdAt: number
+}
+
+export type ReviewState = 'pending' | 'sending' | 'sent' | 'dismissed' | 'blocked' | 'uncertain'
+
+/** A submission waiting for (or past) the user's review. Its content stays in Gunk; this is only its identity. */
+export type Review = {
+  binding: string
+  submission: string
+  actor: string
+  at: number
+  state: ReviewState
+  why?: string
+}
+
+export type GunkThreadState = {
+  refs: GunkRef[]
+  canvasItem?: string
+  syncedGuestMarks?: string[]
+  watches?: WatchSpec[]
+  bindings?: Binding[]
+  reviews?: Review[]
+}
+
+export const EMPTY_STATE: GunkThreadState = { refs: [] }
+
 export type ThreadFacts = {
-  items: ThreadItemRef[]
-  watching?: string[]
+  items: { alias: string; title: string; app: boolean }[]
+  watching?: number
+  pending?: number
   canvasItem?: string
 }
+
+/** Why a reference can't be opened right now, or `ok`. */
+export type RefStatus = 'ok' | 'missing-server' | 'offline' | 'denied' | 'gone'
+
+export type RefView = { alias: string; title: string; app: boolean }
+
+/** `gunk.open`: an authorized view of a reference, or why there's none. URLs here go to the pane only, never to state. */
+export type GunkOpenView =
+  | ({ state: 'ok'; ref: RefView } & GunkOpenResult)
+  | { state: Exclude<RefStatus, 'ok'>; ref?: RefView; message: string }
+
+export type PinView = {
+  project: { id: string; name: string } | null
+  pin: (RefView & { state: RefStatus; message?: string }) | null
+}
+
+export type MentionRow = { alias: string; title: string; detail: string; app: boolean; order: number }
 
 /** Minimal shape of Superego's bundled `canvas.board` scoped value that we export to Gunk. */
 export type CanvasShape =
@@ -196,6 +283,8 @@ export type CanvasSyncResult = {
 export type GunkConfigInfo = {
   url: string
   configured: boolean
+  /** The configured server's key (`serverKeyOf`): references made against another server don't open here. */
+  server: string
 }
 
 export function normalizeBaseUrl(raw: string | undefined | null): string {
