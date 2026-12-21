@@ -12,6 +12,7 @@ and switched on or off in Settings → Extensions.
 | `tickets` | The `tickets` pane for a folder's tk tickets. |
 | `image-compression` | Compresses images. |
 | `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
+| `firecrawl` | Web search, a page as Markdown and a site crawled, through [Firecrawl](https://firecrawl.dev). Its key in Settings → Models & Providers, or `FIRECRAWL_API_KEY`. |
 | `gunk` | A self-hosted [Gunk](https://gunk.work) server: tools to publish, edit, share and watch items, and the `gunk` pane to browse them. Set the server and token in Settings → Gunk. |
 
 | Profile | What it is |
