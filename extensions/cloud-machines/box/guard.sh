@@ -10,4 +10,9 @@ cloud_machines_guard() {
 export SUPEREGO_CLOUD=1
 # The provider's commands run with no login session: systemd's user manager (lingering) is found here.
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# Just booted, or lingering just turned on, it takes a moment to come up.
+for _ in $(seq 20); do
+  [[ ! -S $XDG_RUNTIME_DIR/bus && $(loginctl show-user "$(id -un)" -p Linger --value 2> /dev/null) == yes ]] || break
+  sleep 0.5
+done
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

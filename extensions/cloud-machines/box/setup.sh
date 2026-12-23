@@ -18,7 +18,7 @@ mkdir -p "$logs"
 log="$logs/setup.log"
 : > "$log"
 started=$SECONDS
-if [[ -z ${CLOUD_MACHINES_NO_SYSTEMD:-} ]] && command -v systemd-run > /dev/null && systemctl --user show-environment > /dev/null 2>&1; then
+if [[ -z ${CLOUD_MACHINES_NO_SYSTEMD:-} ]] && command -v systemd-run > /dev/null && systemd-run --user --quiet --wait --collect true > /dev/null 2>&1; then
   # A transient unit: when setup's main process ends, systemd stops everything left in its cgroup.
   echo "cloud-machines: running .agents/setup in a transient systemd unit" | tee -a "$log"
   vars=()

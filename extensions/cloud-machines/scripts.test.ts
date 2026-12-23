@@ -181,22 +181,16 @@ echo "done"
   expect(JSON.parse(r.out.trim())).toEqual({ branches: ['lane'], dirty: [join(home, 'wt')], sessions: 0 })
 })
 
-  it('B3: makes Superego’s service with no login session (XDG_RUNTIME_DIR), its command wrapped in cubicle-env so it gets the environment', async () => {
+  it('B3: makes Superego’s service with no login session (XDG_RUNTIME_DIR)', async () => {
   const bin = join(home, '.local', 'bin')
   const units = join(home, '.config', 'systemd', 'user')
   await mkdir(bin, { recursive: true })
   await mkdir(units, { recursive: true })
   await writeFile(join(bin, 'superego'), `#!/usr/bin/env bash\necho "superego $* XDG=$XDG_RUNTIME_DIR"\nprintf '[Service]\\nExecStart=/home/cubicle/.local/bin/superego daemon run\\n' > "${units}/superego.service"\n`, { mode: 0o755 })
-  await writeFile(join(bin, 'systemctl'), '#!/usr/bin/env bash\necho "systemctl $* XDG=$XDG_RUNTIME_DIR"\n', { mode: 0o755 })
-  await writeFile(join(bin, 'cubicle-env'), '#!/usr/bin/env bash\nshift; exec "$@"\n', { mode: 0o755 })
   const r = await run(scriptArgv('activate.sh'), { CLOUD_MACHINES_NO_SYSTEMD: '' })
   const uid = process.getuid?.()
   expect(r.code).toBe(0)
   expect(r.out).toContain(`superego daemon install XDG=/run/user/${uid}`)
-  expect(r.out).toContain(`systemctl --user daemon-reload XDG=/run/user/${uid}`)
-  expect(r.out).toContain('systemctl --user restart superego.service')
-  expect(await readFile(join(units, 'superego.service.d', 'cubicle-env.conf'), 'utf8'))
-    .toBe(`[Service]\nExecStart=\nExecStart=${join(bin, 'cubicle-env')} -- /home/cubicle/.local/bin/superego daemon run\n`)
 })
 
   it('B3: the runners find systemd’s user manager with no login session', async () => {

@@ -26,8 +26,8 @@ provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API
   `.agents/resume`. A step that fails disables the machine (so Superego's reconnect can't start its Box again),
   pauses the Box (nothing billed) and offers Retry (from that step, taking up the same Box) or Delete. Cubicle's
   refusals say what to do (no room right now: Retry later; billing; plan limits).
-- **Environment**: its variables reach login shells and commands there, and Superego's daemon, whose service runs
-  through Cubicle's `cubicle-env` (a systemd drop-in; Superego's own unit is left as it wrote it).
+- **Environment**: its variables reach login shells and commands there, and Superego's daemon, which
+  reads its login shell's as it starts. A variable changed later reaches it once it's restarted.
 - **Labels**: every Box it makes carries `superego-cloud-machines=<this machine's id>`. It lists, sleeps, wakes, runs
   commands in and deletes only those; a snapshot only if it's one of its own templates.
 - **Sleep**: Cubicle's idle timer is on (the setting). Cubicle doesn't count an agent's own work as activity, so while
@@ -138,5 +138,5 @@ CUBICLE_LIVE_KEY=cbk_… superego extension test "$PWD/cubicle.live.test.ts" --t
 ```
 
 Each check prints its answers (`live: …`): what `/v1/me` and the environments list say, what a command gets (its
-environment, `XDG_RUNTIME_DIR`, whether `systemctl --user` works, `cubicle-env`), whether a background process outlives
+environment, `XDG_RUNTIME_DIR`, whether `systemctl --user` works), whether a background process outlives
 its command, the setup runner, a snapshot and its clone, and whether an idle ssh session keeps a Box awake.

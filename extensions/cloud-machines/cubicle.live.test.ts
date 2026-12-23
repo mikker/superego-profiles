@@ -109,12 +109,16 @@ describe.skipIf(!key)('Cubicle, live', () => {
   it('2c. a process a command starts in the background outlives it (.agents/resume relies on it)', async () => {
     await g().exec(box.id, ['bash', '-c', 'setsid bash -c "sleep 120" < /dev/null > /dev/null 2>&1 & echo started'])
     await new Promise((r) => setTimeout(r, 5_000))
-    const after = await g().exec(box.id, ['bash', '-c', 'pgrep -f "sleep 120" > /dev/null && echo alive || echo gone'])
+    const after = await g().exec(box.id, ['bash', '-c', 'pgrep -f "[s]leep 120" > /dev/null && echo alive || echo gone'])
     say('background process after its command ended', after.stdout.trim())
+    expect(after.stdout.trim()).toBe('alive')
   }, 120_000)
 
   it('2d. the setup runner: refused unclaimed; claimed, run in a transient unit, its leftovers stopped', async () => {
     await g().exec(box.id, scriptArgv('claim.sh', box.id))
+    // As install-base.sh does, before any setup runs.
+    const bus = await g().exec(box.id, ['bash', '-c', 'sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dbus-user-session > /dev/null 2>&1; sudo loginctl enable-linger "$(id -un)"; export XDG_RUNTIME_DIR=/run/user/$(id -u); for _ in $(seq 20); do systemctl --user daemon-reload && break; sleep 0.5; done; systemctl --user start dbus.socket && echo up'])
+    say('the user manager’s bus', bus.stdout.trim())
     await g().exec(box.id, ['bash', '-c', 'mkdir -p ~/dev/app/.agents && printf "#!/usr/bin/env bash\\necho setup ok \\$SUPEREGO_CLOUD\\nsleep 600 &\\n" > ~/dev/app/.agents/setup && chmod +x ~/dev/app/.agents/setup'])
     const refused = await g().exec(box.id, scriptArgv('setup.sh', 'dev/app', '60'))
     say('setup without the Box naming itself', { exit: refused.exitCode })
@@ -123,9 +127,11 @@ describe.skipIf(!key)('Cubicle, live', () => {
     for await (const chunk of g().output(box.id, setup.id, 0)) out += Buffer.from(chunk).toString()
     say('setup said', out)
     say('setup ended', await g().command(box.id, setup.id))
-    say('its leftover sleep', (await g().exec(box.id, ['bash', '-c', 'pgrep -f "sleep 600" || echo none'])).stdout.trim())
+    const leftover = (await g().exec(box.id, ['bash', '-c', 'pgrep -f "[s]leep 600" || echo none'])).stdout.trim()
+    say('its leftover sleep', leftover)
     expect(refused.exitCode).toBe(97)
     expect(out).toContain('setup ok 1')
+    expect(leftover).toBe('none')
   }, 300_000)
 
   it('2e. a disk-only snapshot, a Box made from it (labels passed again), and whether it survives its Box being deleted', async () => {
@@ -148,8 +154,18 @@ describe.skipIf(!key)('Cubicle, live', () => {
   it('3. idle timer 60 s: an open ssh session with only keepalives; then one with traffic every 20 s', async () => {
     const idle = await g().running((await g().create({ name: `${PREFIX}${run}-idle`, size: 'small', labels, idleSeconds: 60, key: `live-${run}-idle` })).id)
     await pinHostKey(gateway!.host, gateway!.publicKey, knownHosts)
-    const ssh = (command: string) => spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${knownHosts}`,
-      '-o', 'ServerAliveInterval=15', `${idle.id}@${gateway!.host}`, command], { stdio: 'ignore' })
+    // Connected first (a locked ssh agent refuses to sign): a session that never opened would read as one that idled.
+    const ssh = async (command: string) => {
+      const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${knownHosts}`,
+        '-o', 'ServerAliveInterval=15', `${idle.id}@${gateway!.host}`, `echo connected; ${command}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+      let said = ''
+      child.stderr.on('data', (chunk) => { said += chunk })
+      await new Promise<void>((ok, no) => {
+        child.stdout.once('data', () => ok())
+        child.once('exit', () => no(new Error(`ssh to ${gateway!.host} didn't connect: ${said.trim()}`)))
+      })
+      return child
+    }
     const watch = async (seconds: number) => {
       const states: string[] = []
       for (let i = 0; i < seconds / 10; i++) {
@@ -158,11 +174,11 @@ describe.skipIf(!key)('Cubicle, live', () => {
       }
       return states
     }
-    const quiet = ssh('sleep 200')
+    const quiet = await ssh('sleep 200')
     say('3a. keepalives only, state every 10 s for 150 s', (await watch(150)).join(' '))
     quiet.kill()
     await g().start(idle.id)
-    const busy = ssh('while sleep 20; do echo .; done')
+    const busy = await ssh('while sleep 20; do echo .; done')
     say('3b. a line every 20 s, state every 10 s for 150 s', (await watch(150)).join(' '))
     busy.kill()
     say('3c. after the session ended, state every 10 s for 100 s', (await watch(100)).join(' '))

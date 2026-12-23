@@ -8,6 +8,8 @@ step() { echo "==> $*"; }
 export DEBIAN_FRONTEND=noninteractive
 
 packages=(build-essential pkg-config ca-certificates curl wget git openssh-client unzip zip zstd xz-utils jq ripgrep lsof
+  # The user manager's bus: setup's transient unit (systemd-run --user) needs it, and Debian's cloud image has none.
+  dbus-user-session
   tmux procps sqlite3 python3 python3-pip python3-venv fzf vim-tiny ffmpeg imagemagick
   # What mise needs to build a Ruby (rbenv's list): Rails projects install Ruby that way.
   libssl-dev libyaml-dev libffi-dev zlib1g-dev libreadline-dev libgmp-dev)
@@ -41,6 +43,12 @@ export PATH
 PROFILE
 # Its user's services (the Superego daemon, setup's transient units) run without anyone logged in.
 sudo loginctl enable-linger "$(id -un)"
+# Its bus, installed just now, isn't there until its socket is started (a boot does it from then on).
+if [[ -z ${CLOUD_MACHINES_NO_SYSTEMD:-} ]]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  for _ in $(seq 20); do systemctl --user daemon-reload 2> /dev/null && break; sleep 0.5; done
+  systemctl --user start dbus.socket
+fi
 
 step "A checkout to push Superego into, apart from projects' (~/dev)"
 superego="$HOME/.superego-cloud/superego"
