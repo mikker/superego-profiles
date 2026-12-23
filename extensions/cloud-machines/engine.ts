@@ -51,6 +51,8 @@ export type Rec = {
   lastBusyAt: number
   /** Lanes there (started from this machine) that finished, as first seen: the machine stays up a while after. */
   lanes: Record<string, { activeAt: number; seenAt: number }>
+  /** How many keep-awake commands ended: the next one's Idempotency-Key, so one asked for twice (a restart) is one. */
+  keptAwake?: number
   cost: { seconds: number }
   work?: Work
   expiresAt?: number | null
@@ -655,7 +657,7 @@ export function createEngine(deps: Deps) {
     try {
       const p = await provider()
       const c = await p.run(rec.boxId, scriptArgv('keep-awake.sh', String(t.quietSeconds), String(t.keepAwakeEvery)), {
-        timeoutSeconds: t.keepAwakeSeconds, key: `${id}-keep-awake-${Date.now()}`,
+        timeoutSeconds: t.keepAwakeSeconds, key: `${id}-keep-awake-${rec.keptAwake ?? 0}`,
       })
       await change(id, (r) => { r.commands['keep-awake'] = c.id; delete r.warnings.awake })
     } catch (error) {
@@ -765,7 +767,7 @@ export function createEngine(deps: Deps) {
       if (ka) {
         const c = await p.command(rec.boxId, ka).catch(() => null)
         if (!c || ended(c.state)) {
-          await change(rec.id, (r) => { delete r.commands['keep-awake'] })
+          await change(rec.id, (r) => { delete r.commands['keep-awake']; r.keptAwake = (r.keptAwake ?? 0) + 1 })
           if (seen.get(rec.id)?.threads?.some((x) => x.status.state === 'working')) await keepAwake(rec.id)
         }
       }
