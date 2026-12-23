@@ -1,0 +1,82 @@
+// What both halves agree on: what it is, its settings' keys, its actions and values, and a cloud machine as the
+// daemon keeps it and the window shows it.
+import type { ExtensionAbout } from 'superego'
+
+export const about = {
+  name: 'cloud-machines', version: '0.1.0', api: '^5.84', title: 'Cloud machines', group: 'around',
+  description: 'Cloud VMs as Superego machines, prepared for a project by its .agents/setup, asleep when nothing works there (Cubicle).',
+} satisfies ExtensionAbout
+
+export const KEY = {
+  apiKey: 'cloud-machines.api-key',
+  idleMinutes: 'cloud-machines.idleMinutes',
+  superego: 'cloud-machines.superegoCheckout',
+} as const
+
+/** The project setting: the environment its machines get, and whether its prepared disk may be saved as a template. */
+export const PROJECT_SETTING = 'cloudMachines'
+export type ProjectChoice = { environment?: string | null; saveTemplate?: boolean }
+
+export const ACTIONS = {
+  create: 'cloud-machines.create', retry: 'cloud-machines.retry', remove: 'cloud-machines.delete',
+  wake: 'cloud-machines.wake', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
+  rebuild: 'cloud-machines.rebuild', dismiss: 'cloud-machines.dismiss',
+} as const
+export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work' } as const
+export const VALUE = 'cloud-machines.machines'
+export const PAGE = 'cloud-machines.page'
+
+/** The label every Box it makes carries, its value this daemon's machine id: what it lists, sleeps and deletes by. */
+export const LABEL = 'superego-cloud-machines'
+export const RECORD_LABEL = 'superego-cloud-machine'
+
+/** How a machine reads in the list. */
+export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'setup failed' | 'failed' | 'deleting' | 'template'
+
+export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'daemon' | 'resume' | 'discard'
+export const STEP_WORDS: Record<Step, string> = {
+  box: 'Creating the Box', claim: 'Claiming it', tools: 'Installing the basics', superego: 'Installing Superego',
+  'base-template': 'Saving the base template', checkout: 'Copying the checkout', setup: 'Running .agents/setup',
+  'project-template': 'Saving the project template', daemon: 'Starting Superego', resume: 'Running .agents/resume',
+  discard: 'Removing the builder',
+}
+
+export type StepLog = { step: Step; state: 'running' | 'done' | 'failed' | 'skipped'; at: number; note?: string }
+
+/** What a checkout there has that isn't landed, as last looked at. */
+export type Work = { at: number; branches: string[]; dirty: string[] }
+
+/** A cloud machine as the window gets it. */
+export type MachineView = {
+  id: string
+  name: string
+  shown: Shown
+  size: string
+  project?: { id: string; name: string }
+  environment?: string
+  link?: string
+  steps: StepLog[]
+  error?: string
+  /** What's off but doesn't stop it: setup failed, resume failed, a template not saved, deletion near. */
+  warnings: string[]
+  /** Dollars so far, estimated from the time it was seen awake at its size's rate. */
+  cost: number
+  setup?: { state: 'running' | 'ok' | 'failed'; at: number; code?: number | null }
+  work?: Work
+  expiresAt?: number | null
+  template?: boolean
+}
+
+export type TemplateView = { kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
+
+export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[] }
+
+export type Options = {
+  projects: { id: string; name: string; environment?: string | null; saveTemplate?: boolean; hasSetup?: boolean }[]
+  sizes: { id: string; label: string; dollarsPerHour: number }[]
+  environments: string[]
+  problem?: string
+}
+
+export const sizeOrder = ['small', 'default', 'large', 'xlarge']
+export const dollars = (n: number) => n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`

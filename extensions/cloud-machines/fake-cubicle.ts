@@ -1,0 +1,333 @@
+// A stand-in for Cubicle's HTTP API on localhost, after its OpenAPI document (cubicle.sh/docs/openapi.json): Boxes
+// (labels, idempotent creates, start, pause, delete, the idle timer), commands (waited or streamed, cancelled, ended
+// by a pause), snapshots (the disk only) and environments, with its error shapes. A Box is a folder here, its home:
+// commands run for real in it (HOME set to it, the environment's variables given), unless a test says what a script
+// does instead (`scripts`, by its name: what installs packages with sudo never runs here). Every request is kept
+// (`seen`), its Authorization header too, so a test can say where the key went and where it didn't.
+import { spawn, type ChildProcess } from 'node:child_process'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+export type Seen = { method: string; path: string; auth?: string; key?: string; body?: any }
+type State = 'creating' | 'starting' | 'running' | 'pausing' | 'paused' | 'deleting' | 'failed'
+export type FakeBox = {
+  id: string; name: string; size: string; state: State; labels: Record<string, string>; environment: string | null
+  pauseOnIdleSeconds: number | null; expiresAt: string | null; sourceSnapshotId: string | null; home: string; createdAt: string
+}
+type FakeCommand = {
+  id: string; box: string; argv: string[]; state: 'pending' | 'running' | 'complete' | 'timeout' | 'cancelled' | 'failed'
+  exitCode: number | null; failure: string | null; out: Buffer[]; listeners: Set<() => void>; child?: ChildProcess; createdAt: string
+}
+type FakeSnapshot = { id: string; name: string; state: 'pending' | 'complete' | 'failed'; size: string; box: string; dir: string; createdAt: string; failure: string | null }
+
+/** What a script does here instead of running: given the Box, its args and a writer for its output; its exit code. */
+export type Script = (box: FakeBox, args: string[], say: (text: string) => void) => number | Promise<number>
+
+export type FakeOptions = {
+  key: string
+  environments?: Record<string, Record<string, string>>
+  /** Saved snapshots allowed (Cubicle's pay-as-you-go: 3). */
+  maxSnapshots?: number | null
+  sizes?: string[]
+  scripts?: Record<string, Script>
+  /** Every command's variables besides the environment's (`CLOUD_MACHINES_NO_SYSTEMD`: no user systemd here). */
+  env?: Record<string, string>
+}
+
+let n = 0
+const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
+const now = () => new Date().toISOString()
+const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+const read = (request: IncomingMessage) => new Promise<string>((resolve) => {
+  let text = ''
+  request.on('data', (chunk) => { text += chunk })
+  request.on('end', () => resolve(text))
+})
+
+/** A stub of Superego's command for a Box here: `threads --json` answers what the test wrote to ~/threads.json. */
+const SUPEREGO_STUB = `#!/usr/bin/env bash
+if [[ $1 == threads ]]; then
+  if [[ $* == *--snoozed* ]]; then echo '[]'; else cat "$HOME/threads.json" 2> /dev/null || echo '[]'; fi
+  exit 0
+fi
+echo "superego stub: $*" >> "$HOME/superego.calls"
+`
+
+export async function fakeCubicle(options: FakeOptions) {
+  const root = await mkdtemp(join(tmpdir(), 'fake-cubicle-'))
+  const seen: Seen[] = []
+  const boxes = new Map<string, FakeBox>()
+  const commands = new Map<string, FakeCommand>()
+  const snapshots = new Map<string, FakeSnapshot>()
+  const keys = new Map<string, string>()
+  const making = new Map<string, Promise<FakeBox>>()
+  const environments = options.environments ?? {}
+  const scripts: Record<string, Script> = { ...options.scripts }
+  /** Held before a command of that script runs (a test's way to stop the world mid-step). */
+  const gates = new Map<string, Promise<void>>()
+  const sizes = options.sizes ?? ['small', 'default']
+  let maxSnapshots = options.maxSnapshots === undefined ? 3 : options.maxSnapshots
+
+  const fail = (res: ServerResponse, status: number, code: string, message: string, reason?: string) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { code, message, ...(reason ? { reason } : {}) } }))
+  }
+  const json = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(body))
+  }
+  const boxJson = (b: FakeBox) => ({
+    id: b.id, name: b.name, org: { id: 'org-1', name: 'acme' }, size: b.size, baseImage: 'debian-cloud', isDesktop: false,
+    environment: b.environment, labels: b.labels, state: b.state, memorySaved: b.state === 'paused', failure: null,
+    pauseOnIdleSeconds: b.pauseOnIdleSeconds, lastActivityAt: null, pauseAt: null, expiresAt: b.expiresAt,
+    createdBy: { id: 'acme/api', identity: 'acme/api' }, sourceSnapshotId: b.sourceSnapshotId, forkedFrom: null,
+    ssh: { user: 'cubicle', host: 'ssh.cubicle.test', command: `ssh ${b.id}@ssh.cubicle.test`, hostname: `${b.name}.acme.cubicle.test`, hostKey: null },
+    createdAt: b.createdAt,
+  })
+  const commandJson = (c: FakeCommand) => ({
+    id: c.id, argv: c.argv, cwd: null, state: c.state, exitCode: c.exitCode, failure: c.failure, outputTruncated: false,
+    createdBy: { id: 'acme/api', identity: 'acme/api' }, createdAt: c.createdAt, startedAt: c.createdAt, completedAt: null,
+  })
+  const snapJson = (s: FakeSnapshot) => ({
+    id: s.id, name: s.name, state: s.state, failure: s.failure, memorySaved: false, box: { id: s.box, name: boxes.get(s.box)?.name ?? s.box },
+    org: { id: 'org-1', name: 'acme' }, size: s.size, baseImage: 'debian-cloud', createdAt: s.createdAt, completedAt: null,
+  })
+  const findBox = (ref: string) => boxes.get(ref) ?? [...boxes.values()].find((b) => b.name === ref)
+
+  const emit = (c: FakeCommand, text: string | Buffer) => {
+    c.out.push(Buffer.isBuffer(text) ? text : Buffer.from(text))
+    for (const l of c.listeners) l()
+  }
+  const finish = (c: FakeCommand, state: FakeCommand['state'], exitCode: number | null, failure: string | null = null) => {
+    if (c.state !== 'running' && c.state !== 'pending') return
+    c.state = state
+    c.exitCode = exitCode
+    c.failure = failure
+    for (const l of c.listeners) l()
+  }
+
+  async function runCommand(c: FakeCommand, box: FakeBox, env: Record<string, string>, timeoutSeconds: number) {
+    c.state = 'running'
+    const name = c.argv[0] === 'bash' && c.argv[1] === '-c' ? c.argv[3] ?? '' : ''
+    const gate = gates.get(name)
+    if (gate) await gate
+    if (c.state !== 'running') return
+    const script = scripts[name]
+    if (script) {
+      try {
+        finish(c, 'complete', await script(box, c.argv.slice(4), (text) => emit(c, text)))
+      } catch (error) {
+        emit(c, String(error))
+        finish(c, 'complete', 1)
+      }
+      return
+    }
+    const child = spawn(c.argv[0]!, c.argv.slice(1), {
+      cwd: box.home,
+      env: { HOME: box.home, USER: 'cubicle', LANG: 'C.UTF-8', PATH: '/usr/local/bin:/usr/bin:/bin', ...options.env, ...environments[box.environment ?? ''], ...env },
+      stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    })
+    c.child = child
+    child.stdout.on('data', (d: Buffer) => emit(c, d))
+    child.stderr.on('data', (d: Buffer) => emit(c, d))
+    const timer = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL') } catch { /* gone */ } finish(c, 'timeout', null, `timed out after ${timeoutSeconds}s`) }, timeoutSeconds * 1000)
+    child.on('close', (code) => { clearTimeout(timer); finish(c, 'complete', code ?? 1) })
+  }
+
+  const stopCommands = (box: string, why: string) => {
+    for (const c of commands.values()) {
+      if (c.box !== box || (c.state !== 'running' && c.state !== 'pending')) continue
+      if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+      finish(c, 'failed', null, why)
+    }
+  }
+
+  async function makeBox(body: any, key: string | undefined) {
+    const id = uuid()
+    const home = join(root, id)
+    if (body.snapshotId) {
+      const s = snapshots.get(body.snapshotId)!
+      await cp(s.dir, home, { recursive: true })
+    } else {
+      await mkdir(home, { recursive: true })
+    }
+    await mkdir(join(home, '.local', 'bin'), { recursive: true })
+    await writeFile(join(home, '.local', 'bin', 'superego'), SUPEREGO_STUB, { mode: 0o755 })
+    const box: FakeBox = {
+      id, name: body.name ?? `box-${boxes.size + 1}`, size: body.size ?? (body.snapshotId ? snapshots.get(body.snapshotId)!.size : 'default'), state: 'running',
+      labels: body.labels ?? {}, environment: body.environment ?? null, pauseOnIdleSeconds: body.pauseOnIdleSeconds ?? null,
+      expiresAt: null, sourceSnapshotId: body.snapshotId ?? null, home, createdAt: now(),
+    }
+    boxes.set(id, box)
+    if (key) keys.set(`box:${key}`, id)
+    return box
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', 'http://x')
+    const text = await read(req)
+    const body = text ? JSON.parse(text) : undefined
+    const auth = req.headers.authorization
+    const idem = req.headers['idempotency-key'] as string | undefined
+    seen.push({ method: req.method ?? 'GET', path: `${url.pathname}${url.search}`, ...(auth ? { auth } : {}), ...(idem ? { key: idem } : {}), ...(body !== undefined ? { body } : {}) })
+    if (auth !== `Bearer ${options.key}`) return fail(res, 401, 'unauthenticated', 'Missing or invalid credentials')
+    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+    const [v1, kind, ref, sub, cmd, leaf] = parts
+    if (v1 !== 'v1') return fail(res, 404, 'not_found', 'No such route')
+    if (kind === 'me') return json(res, 200, { id: 'acme/api', identity: 'acme/api', orgs: [{ id: 'org-1', name: 'acme', role: 'owner', personal: false, boxCreateAllowed: true, suspended: false, plan: 'payg', quotas: { maxConcurrentBoxes: 10, maxSavedSnapshots: maxSnapshots, allowedBoxSizes: sizes } }] })
+    if (kind === 'orgs' && sub === 'environments') return json(res, 200, { items: Object.entries(environments).map(([name, vars]) => ({ name, variables: Object.keys(vars).map((v) => ({ name: v, secret: true })), boxCount: 0, createdAt: now() })), next: null })
+    if (kind === 'snapshots') {
+      if (!ref) return json(res, 200, { items: [...snapshots.values()].map(snapJson), next: null })
+      const s = snapshots.get(ref)
+      if (!s) return fail(res, 404, 'not_found', 'No such snapshot')
+      if (req.method === 'DELETE') { snapshots.delete(ref); await rm(s.dir, { recursive: true, force: true }); res.writeHead(204); return res.end() }
+      return json(res, 200, snapJson(s))
+    }
+    if (kind !== 'boxes') return fail(res, 404, 'not_found', 'No such route')
+    if (!ref) {
+      if (req.method === 'GET') {
+        const labels = url.searchParams.getAll('label').map((l) => l.split(':') as [string, string])
+        const items = [...boxes.values()].filter((b) => labels.every(([k, v]) => b.labels[k] === v))
+        return json(res, 200, { items: items.map(boxJson), next: null })
+      }
+      const allowed = ['org', 'name', 'labels', 'size', 'baseImage', 'environment', 'pauseOnIdleSeconds', 'snapshotId', 'includeMemory', 'wait']
+      const extra = Object.keys(body ?? {}).find((k) => !allowed.includes(k))
+      if (extra) return fail(res, 400, 'invalid_request', `Unknown field ${extra}`)
+      if (idem && making.has(idem)) return json(res, 200, boxJson(await making.get(idem)!))
+      if (body?.name && !NAME.test(body.name)) return fail(res, 400, 'invalid_request', 'Bad name')
+      if (body?.name && [...boxes.values()].some((b) => b.name === body.name)) return fail(res, 409, 'conflict', 'Name taken', 'name_taken')
+      if (body?.snapshotId && body.baseImage) return fail(res, 400, 'invalid_request', 'baseImage and snapshotId')
+      if (body?.snapshotId) {
+        const s = snapshots.get(body.snapshotId)
+        if (!s) return fail(res, 404, 'not_found', 'No such snapshot')
+        if (s.state !== 'complete') return fail(res, 409, 'conflict', 'Snapshot not complete', 'snapshot_not_complete')
+        const order = ['small', 'default', 'large', 'xlarge']
+        if (body.size && order.indexOf(body.size) < order.indexOf(s.size)) return fail(res, 400, 'invalid_request', 'Smaller than the snapshot')
+      }
+      if (body?.size && !sizes.includes(body.size)) return fail(res, 403, 'plan_required', 'Size not on this plan')
+      if (body?.environment && !environments[body.environment]) return fail(res, 404, 'not_found', 'No such environment')
+      const made = makeBox(body ?? {}, idem)
+      if (idem) making.set(idem, made)
+      return json(res, 200, boxJson(await made))
+    }
+    const box = findBox(ref)
+    if (!box) return fail(res, 404, 'not_found', 'No such Box')
+    if (!sub) {
+      if (req.method === 'GET') return json(res, 200, boxJson(box))
+      if (req.method === 'PATCH') {
+        if (body.labels) for (const [k, v] of Object.entries(body.labels)) { if (v === null) delete box.labels[k]; else box.labels[k] = v as string }
+        if ('pauseOnIdleSeconds' in body) box.pauseOnIdleSeconds = body.pauseOnIdleSeconds
+        if ('environment' in body) box.environment = body.environment
+        return json(res, 200, boxJson(box))
+      }
+      if (req.method === 'DELETE') {
+        stopCommands(box.id, 'Box deleted')
+        boxes.delete(box.id)
+        await rm(box.home, { recursive: true, force: true })
+        res.writeHead(204)
+        return res.end()
+      }
+    }
+    if (sub === 'start') { box.state = 'running'; box.expiresAt = null; return json(res, 200, boxJson(box)) }
+    if (sub === 'pause') {
+      stopCommands(box.id, 'Box paused')
+      box.state = 'paused'
+      box.expiresAt = new Date(Date.now() + 14 * 24 * 3600_000).toISOString()
+      return json(res, 200, boxJson(box))
+    }
+    if (sub === 'snapshots' && req.method === 'POST') {
+      if (idem && keys.has(`snap:${idem}`)) return json(res, 200, snapJson(snapshots.get(keys.get(`snap:${idem}`)!)!))
+      if (maxSnapshots !== null && snapshots.size >= maxSnapshots) return fail(res, 403, 'quota_exceeded', 'Saved snapshot limit reached')
+      const id = uuid()
+      const dir = join(root, `snap-${id}`)
+      await cp(box.home, dir, { recursive: true })
+      const s: FakeSnapshot = { id, name: body?.name ?? 'snapshot', state: 'complete', size: box.size, box: box.id, dir, createdAt: now(), failure: null }
+      snapshots.set(id, s)
+      if (idem) keys.set(`snap:${idem}`, id)
+      return json(res, 200, snapJson(s))
+    }
+    if (sub === 'commands') {
+      if (!cmd && req.method === 'POST') {
+        if (box.state !== 'running') return fail(res, 409, 'conflict', 'Box is not running', 'box_not_running')
+        if (idem && keys.has(`cmd:${idem}`)) {
+          const c = commands.get(keys.get(`cmd:${idem}`)!)!
+          return json(res, 202, commandJson(c))
+        }
+        const timeout = body.timeoutSeconds ?? 60
+        if (body.wait && timeout > 60) return fail(res, 400, 'invalid_request', 'wait needs timeoutSeconds ≤ 60')
+        const c: FakeCommand = { id: uuid(), box: box.id, argv: body.argv, state: 'pending', exitCode: null, failure: null, out: [], listeners: new Set(), createdAt: now() }
+        commands.set(c.id, c)
+        if (idem) keys.set(`cmd:${idem}`, c.id)
+        void runCommand(c, box, body.env ?? {}, timeout)
+        if (!body.wait) return json(res, 202, commandJson(c))
+        await new Promise<void>((resolve) => {
+          const check = () => { if (c.state !== 'running' && c.state !== 'pending') { c.listeners.delete(check); resolve() } }
+          c.listeners.add(check)
+          check()
+        })
+        const out = Buffer.concat(c.out).toString('utf8')
+        return json(res, 200, { ...commandJson(c), stdout: out, stderr: '' })
+      }
+      const c = commands.get(cmd ?? '')
+      if (!c || c.box !== box.id) return fail(res, 404, 'not_found', 'No such command')
+      if (leaf === 'cancel') {
+        if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+        finish(c, 'cancelled', null, 'cancelled')
+        return json(res, 202, commandJson(c))
+      }
+      if (leaf === 'stdout' || leaf === 'stderr') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        if (leaf === 'stderr') return res.end()
+        let offset = Number(url.searchParams.get('offset') ?? 0)
+        const follow = url.searchParams.get('follow') !== 'false'
+        const pump = () => {
+          const all = Buffer.concat(c.out)
+          if (all.length > offset) { res.write(all.subarray(offset)); offset = all.length }
+          if (!follow || (c.state !== 'running' && c.state !== 'pending')) { c.listeners.delete(pump); res.end() }
+        }
+        c.listeners.add(pump)
+        req.on('close', () => c.listeners.delete(pump))
+        return pump()
+      }
+      return json(res, 200, commandJson(c))
+    }
+    return fail(res, 404, 'not_found', 'No such route')
+  }
+
+  const server = createServer((req, res) => { handle(req, res).catch((error) => fail(res, 500, 'internal', String(error))) })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return {
+    base, root, seen, boxes, commands, snapshots, scripts,
+    /** A Box made outside this extension (the user's own), to show it's never touched. */
+    async addBox(body: { name: string; labels?: Record<string, string>; size?: string }) { return makeBox(body, undefined) },
+    async addSnapshot(name: string, size = 'small') {
+      const id = uuid()
+      const dir = join(root, `snap-${id}`)
+      await mkdir(dir, { recursive: true })
+      snapshots.set(id, { id, name, state: 'complete', size, box: 'elsewhere', dir, createdAt: now(), failure: null })
+      return id
+    },
+    /** Hold commands of `script` until the function returned is called. */
+    hold(script: string) {
+      let release!: () => void
+      gates.set(script, new Promise<void>((resolve) => { release = resolve }))
+      return () => { gates.delete(script); release() }
+    },
+    setMaxSnapshots(max: number | null) { maxSnapshots = max },
+    homeOf: (id: string) => join(root, id),
+    commandsOf: (box: string) => [...commands.values()].filter((c) => c.box === box),
+    async close() {
+      for (const c of commands.values()) if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(root, { recursive: true, force: true })
+    },
+  }
+}
+
+export type FakeCubicle = Awaited<ReturnType<typeof fakeCubicle>>
