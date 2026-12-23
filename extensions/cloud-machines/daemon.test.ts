@@ -46,6 +46,8 @@ echo "setup ran $(date +%s%N)" >> "$HOME/setup.runs"
 echo "cloud=$SUPEREGO_CLOUD"
 `
 
+let snoozedWorking = false
+
 /** The machines list, as far as this extension uses it: links added, enabled and disabled; threads shown. */
 function fakeHost() {
   const links = new Map<string, { target: string; label: string; enabled: boolean }>()
@@ -60,7 +62,10 @@ function fakeHost() {
       return l ? { id: link, label: l.label, state: l.enabled ? 'connected' : 'disabled' } as MachineEntry : undefined
     },
     watch: (link, listener) => { listeners.set(link, listener); return () => listeners.delete(link) },
-    call: async (link, method, params) => { calls.push({ method, link, params }); return null },
+    call: async (link, method, params) => {
+      calls.push({ method, link, params })
+      return method === 'thread.list' ? (snoozedWorking ? [testThread({ id: 's1', status: { state: 'working' } })] : []) : null
+    },
     gitUrl: (box, dir) => join(box.home, dir),
   }
   return { host, links, calls, show: (link: string, threads: ThreadInfo[] | null) => listeners.get(link)?.(threads) }
@@ -350,8 +355,12 @@ it('keeps a Box awake while its agents work, never sleeps it while one works or 
   await new Promise((r) => setTimeout(r, 900))
   expect(w.machines.links.get(link)!.enabled).toBe(true)
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/waits on you/)
-  // Answered and done: it sleeps, the machine disabled first so Superego's reconnect doesn't wake it, its work noted.
+  // A snoozed thread working (out of the list the watch follows): asked for apart, and it holds the machine up too.
   w.machines.show(link, [idle('t1')])
+  snoozedWorking = true
+  await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/a snoozed thread there is working/)
+  snoozedWorking = false
+  // Answered and done: it sleeps, the machine disabled first so Superego's reconnect doesn't wake it, its work noted.
   const asleep = await w.until(id, (m) => m.shown === 'asleep', 'asleep', 10_000)
   expect(w.machines.links.get(link)!.enabled).toBe(false)
   expect(box.state).toBe('paused')

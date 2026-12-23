@@ -692,8 +692,10 @@ export function createEngine(deps: Deps) {
         const work = await workOf(rec).catch((error) => { console.error(`cloud-machines: reading ${rec.name}'s work: ${message(error)}`); return undefined })
         if (work) await change(id, (r) => { r.work = work })
       }
-      // Looked at again last thing: a thread may have started meanwhile.
-      const still = holding(find(id)!)
+      // Looked at again last thing: a thread may have started meanwhile, and snoozed threads (which run on, out of the
+      // list the watch follows) are asked for apart.
+      const snoozed = await deps.host.call(rec.link, 'thread.list', { snoozed: true }).catch(() => []) as ThreadInfo[] | null
+      const still = (Array.isArray(snoozed) ? snoozed : []).some((x) => x.status.state === 'working') ? 'a snoozed thread there is working' : holding(find(id)!)
       if (still) {
         if (by === 'user') throw new RpcError('busy', `Not now: ${still}`)
         return
