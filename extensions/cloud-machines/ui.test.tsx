@@ -17,7 +17,7 @@ const MACHINES: MachineView[] = [
   { id: 'cm-2', name: 'superego-9xq1', shown: 'asleep', size: 'small', project: { id: 'p2', name: 'Superego' }, link: 'link-2', steps: [], warnings: [], cost: 0.087, work: { at: Date.now() - 5 * HOUR, branches: ['superego/fix-dates'], dirty: [] } },
   { id: 'cm-3', name: 'tenner-p0w8', shown: 'setup failed', size: 'small', project: { id: 'p1', name: '10er' }, link: 'link-3', steps: [], warnings: ['.agents/setup exited 1'], cost: 0.021, setup: { state: 'failed', at: Date.now() - HOUR, code: 1 } },
   { id: 'cm-4', name: 'gunk-2mtt', shown: 'creating', size: 'small', project: { id: 'p3', name: 'Gunk' }, steps: steps(3), warnings: [], cost: 0.002 },
-  { id: 'cm-5', name: 'scratch-1a2b', shown: 'failed', size: 'small', steps: steps(3, 'failed'), error: 'Installing Superego failed: Installing Superego exited 1', warnings: [], cost: 0.004 },
+  { id: 'cm-5', name: 'scratch-1a2b', shown: 'failed', size: 'small', steps: steps(3, 'failed'), error: 'Installing Superego failed: exited 1; its log says why', warnings: [], cost: 0.004 },
 ]
 const OVERVIEW: Overview = {
   configured: true, machines: MACHINES,
@@ -53,7 +53,7 @@ it('lists each machine as it stands, with its size, its cost so far as an estima
   const { page, home } = await open()
   const text = page.text()
   for (const words of ['tenner-k3f2', 'Awake', '10er · default · tenner', '$0.41 so far (est.)', 'Asleep', 'Setup failed', '.agents/setup exited 1',
-    'Creating', 'Installing Superego…', 'Failed', 'Installing Superego failed: Installing Superego exited 1', 'Templates', 'Base', 'Rebuild']) {
+    'Creating', 'Installing Superego', 'Failed', 'Installing Superego failed: exited 1; its log says why', 'Templates', 'Base', 'Rebuild']) {
     expect(text).toContain(words)
   }
   if (process.env.CM_LOOK) {
@@ -88,7 +88,10 @@ it('makes a new one for a project with its remembered environment, saying plainl
   const body = () => page.container.ownerDocument.body.textContent ?? ''
   expect(page.container.ownerDocument.querySelector('[aria-label="Save a template after setup"]')).not.toBeNull()
   expect(body()).toContain('a config/master.key or .env it made is in it, and in every machine made from it')
-  if (process.env.CM_LOOK) await writeFile(join(process.env.CM_LOOK, 'new.html'), document.documentElement.outerHTML)
+  if (process.env.CM_LOOK) {
+    for (const s of document.querySelectorAll('select')) s.querySelector(`option[value="${s.value}"]`)?.setAttribute('selected', '')
+    await writeFile(join(process.env.CM_LOOK, 'new.html'), document.documentElement.outerHTML)
+  }
   await page.click('Create')
   expect(home.calls).toContainEqual({ method: 'action.run', params: { id: ACTIONS.create, params: { size: 'small', project: 'p1', saveTemplate: true, environment: 'tenner' } } })
 })

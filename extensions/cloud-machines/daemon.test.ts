@@ -280,7 +280,7 @@ it('pauses a Box whose creation failed, then retries from the step that failed, 
   })
   const { id } = await w.create()
   const failed = await w.until(id, (m) => m.shown === 'failed', 'failed')
-  expect(failed.error).toBe('Installing Superego failed: Installing Superego exited 1')
+  expect(failed.error).toBe('Installing Superego failed: exited 1; its log says why')
   expect(failed.steps.find((s) => s.step === 'superego')).toMatchObject({ state: 'failed' })
   const box = [...w.fake.boxes.values()][0]!
   expect(box.state).toBe('paused')

@@ -11,7 +11,7 @@ packages=(build-essential pkg-config ca-certificates curl wget git openssh-clien
   tmux procps sqlite3 python3 python3-pip python3-venv)
 missing=()
 for package in "${packages[@]}"; do
-  dpkg-query -W -f='${db:Status-Status}\n' "$package" 2> /dev/null | grep -qx installed || missing+=("$package")
+  [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2> /dev/null) == installed ]] || missing+=("$package")
 done
 if ((${#missing[@]})); then
   step "System packages: ${missing[*]}"

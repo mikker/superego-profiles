@@ -98,7 +98,6 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
   const { act, error } = useAct(machine)
   const [open, setOpen] = useState<'log' | 'delete'>()
   const busy = m.shown === 'creating' || m.shown === 'setting up' || m.shown === 'waking' || m.shown === 'deleting' || m.shown === 'template'
-  const running = m.steps.find((s) => s.state === 'running')
   return (
     <li className="cm-row">
       <div className="cm-row__head">
@@ -132,7 +131,6 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
           <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>Run setup again</Button>
         )}
         {m.shown !== 'deleting' && <Button variant="ghost" className="cm-row__delete" onClick={() => setOpen('delete')}>Delete</Button>}
-        {running && <span className="cm-row__note">{STEP_WORDS[running.step]}…</span>}
       </div>
       {open === 'log' && <Log machine={machine} m={m} onClose={() => setOpen(undefined)} />}
       {open === 'delete' && <Delete machine={machine} m={m} onClose={() => setOpen(undefined)} />}
@@ -177,7 +175,7 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
           <Select options={(options?.projects ?? []).map((p) => ({ value: p.id, label: p.name }))} value={project} onChange={setProject} nullLabel="None" />
         </label>
         <label className="cm-form__field"><span>Name</span>
-          <TextField value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="Made up" />
+          <TextField value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="Automatic" />
         </label>
         <label className="cm-form__field"><span>Size</span>
           <Select options={(options?.sizes ?? []).map((s) => ({ value: s.id, label: `${s.label} · $${s.dollarsPerHour}/h awake` }))} value={sizeNow} onChange={setSize} />
@@ -187,7 +185,10 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
         </label>
         {project && (
           <div className="cm-form__field">
-            <Switch checked={template} onChange={setTemplate} label="Save a template after setup" />
+            <div className="cm-form__switch">
+              <Switch checked={template} onChange={setTemplate} label="Save a template after setup" />
+              <span aria-hidden>Save a template after setup</span>
+            </div>
             {template && (
               <p className="cm-form__note">
                 The template is a copy of the disk after <code>.agents/setup</code>, with everything it wrote into the checkout:
@@ -213,7 +214,7 @@ function Templates({ machine, templates, projects }: { machine: MachineEntry; te
           const project = projects.find((p) => p.id === t.project)
           return (
             <li key={`${t.kind}-${t.project ?? ''}-${t.createdAt}`} className="cm-template">
-              <span className="cm-row__name">{t.kind === 'base' ? 'Base' : project?.name ?? t.project}</span>
+              <span className="cm-template__name">{t.kind === 'base' ? 'Base' : project?.name ?? t.project}</span>
               <span className="cm-row__meta">{t.size} · {ago(t.createdAt)}</span>
               <Button variant="ghost" onClick={() => void act(ACTIONS.rebuild, t.project ? { project: t.project } : {}).catch(() => {})}>Rebuild</Button>
             </li>
@@ -301,9 +302,11 @@ const STYLES = `
 .cm-section__title { margin: 0; font-size: var(--superego-text-sm); font-weight: 600; color: var(--superego-muted); }
 .cm-template { display: flex; align-items: center; gap: var(--superego-space-2); padding: var(--superego-space-1) var(--superego-space-3); }
 .cm-template > button { margin-left: auto; }
+.cm-template__name { color: var(--superego-text); }
 .cm-empty { margin: 0; color: var(--superego-muted); }
 .cm-form { display: flex; flex-direction: column; gap: var(--superego-space-3); min-width: min(420px, 80vw); }
 .cm-form__field { display: flex; flex-direction: column; gap: var(--superego-space-1); font-size: var(--superego-text-sm); color: var(--superego-muted); }
+.cm-form__switch { display: flex; align-items: center; gap: var(--superego-space-2); color: var(--superego-text); }
 .cm-form__note { margin: 0; font-size: var(--superego-text-sm); color: var(--superego-status-blocked-text); line-height: 1.45; }
 .cm-log { display: flex; flex-direction: column; gap: var(--superego-space-2); min-width: min(720px, 85vw); }
 .cm-log__kinds { display: flex; gap: var(--superego-space-1); flex-wrap: wrap; }

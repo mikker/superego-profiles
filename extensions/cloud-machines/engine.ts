@@ -274,8 +274,9 @@ export function createEngine(deps: Deps) {
     }
   }
 
-  const failedCommand = (what: string, c: Command) =>
-    new Error(`${what} ${c.state === 'complete' ? `exited ${c.exitCode}` : c.state}${c.failure ? `: ${c.failure}` : ''}`)
+  /** How a step's command ended badly; the step's name goes before it. */
+  const failedCommand = (c: Command) =>
+    new Error(`${c.state === 'complete' ? `exited ${c.exitCode}` : c.state}${c.failure ? `: ${c.failure}` : ''}; its log says why`)
 
   async function waitSnapshot(p: Provider, id: string, signal: AbortSignal) {
     for (;;) {
@@ -375,13 +376,13 @@ export function createEngine(deps: Deps) {
     },
     async tools(rec, signal) {
       const c = await long(rec, 'tools', scriptArgv('install-base.sh'), { timeoutSeconds: 30 * 60, kind: 'tools', signal })
-      if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand('Installing the basics', c)
+      if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand(c)
     },
     async superego(rec, signal) {
       const commit = rec.superegoWanted!
       await push(deps.git, deps.superegoCheckout(), deps.host.gitUrl(box(rec), 'dev/superego'), commit, 'main')
       const c = await long(rec, 'superego', scriptArgv('install-superego.sh'), { timeoutSeconds: 30 * 60, kind: 'superego', signal })
-      if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand('Installing Superego', c)
+      if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand(c)
       await change(rec.id, (r) => { r.superego = commit })
     },
     async 'base-template'(rec, signal) {
