@@ -17,7 +17,7 @@ import { testDaemon, type TestDaemon } from 'superego/testing'
 import { cubicle } from './cubicle.ts'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine } from './engine.ts'
-import { ACTIONS, KEY, LABEL, VALUE, type MachineView, type Overview } from './shared.ts'
+import { ACTIONS, KEY, LABEL, METHODS, VALUE, type MachineView, type Overview } from './shared.ts'
 
 const key = process.env.CUBICLE_LIVE_KEY
 const superegoRepo = (process.env.CM_SUPEREGO ?? '~/dev/superego').replace(/^~/, homedir())
@@ -69,15 +69,23 @@ describe.skipIf(!key)('a whole cloud machine, live', () => {
     const project = await d.dispatch<{ id: string }>('project.create', { path: clone, name: 'Whole' })
     const overview = await d.watch<Overview>(VALUE)
     let step = ''
+    let failed = ''
     const until = async (id: string, check: (m: MachineView) => boolean, what: string, minutes: number) => {
       const o = await overview.until((o) => {
         const m = o?.machines.find((x) => x.id === id)
         if (!m) return false
         const now = JSON.stringify([m.shown, m.error, m.steps?.filter((s) => s.state !== 'done')])
         if (now !== step) say(m.name, step = now)
-        if (m.shown === 'failed') throw new Error(`failed: ${m.error}`)
+        if (m.shown === 'failed') { failed = m.id; throw new Error(`failed: ${m.error}`) }
         return check(m)
-      }, what, minutes * 60_000)
+      }, what, minutes * 60_000).catch(async (error) => {
+        // Its log goes with the daemon's folder: what it says, before that.
+        for (const kind of failed ? ['create', 'tools', 'superego'] : []) {
+          const { text } = await d.call<{ text: string }>(METHODS.log, { id: failed, kind }).catch(() => ({ text: '' }))
+          if (text) console.log(`live: ${kind} log, its end:\n${text.slice(-2500)}`)
+        }
+        throw error
+      })
       return o.machines.find((x) => x.id === id)!
     }
     const make = async (saveTemplate: boolean) => {

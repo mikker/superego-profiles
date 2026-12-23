@@ -19,8 +19,10 @@ for package in "${packages[@]}"; do
 done
 if ((${#missing[@]})); then
   step "System packages: ${missing[*]}"
-  sudo apt-get update -qq
-  sudo apt-get install -y -qq --no-install-recommends "${missing[@]}"
+  # A machine just booted may be at its own apt run (waited for), and a mirror may drop a download (tried again).
+  apt=(sudo apt-get -qq -o DPkg::Lock::Timeout=180 -o Acquire::Retries=3)
+  "${apt[@]}" update
+  "${apt[@]}" install -y --no-install-recommends "${missing[@]}"
 fi
 
 step "mise"
