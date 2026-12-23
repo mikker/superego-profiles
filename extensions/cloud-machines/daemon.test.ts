@@ -18,7 +18,7 @@ it('makes a machine for a project: a labelled Box, Superego and the checkout pus
   expect(name).toMatch(/^acme-app-/)
   expect(m.steps.map((s) => `${s.step}:${s.state}`)).toEqual([
     'box:done', 'claim:done', 'tools:done', 'superego:done', 'base-template:done', 'checkout:done', 'setup:done',
-    'project-template:skipped', 'daemon:done', 'resume:done', 'add:done', 'discard:skipped',
+    'project-template:skipped', 'copies:done', 'daemon:done', 'resume:done', 'add:done', 'discard:skipped',
   ])
   expect(m.setup).toMatchObject({ state: 'ok', code: 0 })
   expect(m.warnings).toEqual([])

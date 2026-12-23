@@ -97,10 +97,16 @@ export async function superegoRelease(g: Git, dir: string, url: string): Promise
       await rm(partial, { recursive: true, force: true })
     }
   }
+  const here = await releaseHere(g, dir).catch(() => { throw new Error(`no release in ${withoutCredentials(url)}`) })
+  return { ...here, ...(warning ? { warning } : {}) }
+}
+
+/** The newest release in the clone at `dir`, as it was last fetched. */
+export async function releaseHere(g: Git, dir: string): Promise<SuperegoSource> {
   const tags = (await g.run(dir, ['tag', '--list', 'v*', '--sort=-v:refname'])).split('\n')
   const tag = tags.find((name) => /^v\d+\.\d+\.\d+$/.test(name))
-  if (!tag) throw new Error(`no release in ${withoutCredentials(url)}`)
-  return { dir, commit: await g.run(dir, ['rev-parse', `${tag}^{commit}`]), name: tag, ...(warning ? { warning } : {}) }
+  if (!tag) throw new Error(`no release in ${dir}`)
+  return { dir, commit: await g.run(dir, ['rev-parse', `${tag}^{commit}`]), name: tag }
 }
 
 /** `commit` to `ref` of the checkout at `url` (a Box's, over ssh), forced: the checkout there is the Box's copy. */

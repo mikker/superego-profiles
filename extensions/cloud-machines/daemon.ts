@@ -5,15 +5,17 @@
 //
 // The API key is read from the secret store as it's needed and given only to the provider's client: never logged,
 // never in a value, a log, an action's answer, a command or on a Box.
-import { mkdir, readFile, rm, appendFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, appendFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { bool, defineAction, defineDaemonExtension, obj, opt, RpcError, str, type DaemonApi, type Json, type PlaceQuery, type PlaceSpec } from 'superego'
+import { bool, defineAction, defineDaemonExtension, obj, opt, RpcError, str, type DaemonApi, type JobHandle, type Json, type JsonSchema, type PlaceQuery, type PlaceSpec, type PlaceStart } from 'superego'
 import { cubicle, SIZES, type CubicleOptions } from './cubicle.ts'
+import { describe as skillsIn, type Copied } from './copies.ts'
 import { createEngine, EMPTY, TIMING, type Engine, type Host, type Kept, type Timing } from './engine.ts'
-import { git as realGit, headOf, pinHostKey, superegoFromCheckout, superegoRelease, type Git, type SuperegoSource } from './local.ts'
+import { git as realGit, headOf, pinHostKey, releaseHere, superegoFromCheckout, superegoRelease, type Git, type SuperegoSource } from './local.ts'
+import type { Reported } from './models.ts'
 import type { Provider } from './provider.ts'
-import { about, ACTIONS, KEY, KIND_ICON, METHODS, PROJECT_SETTING, PROVIDER_NAMES, VALUE, type Options, type Overview, type ProjectChoice } from './shared.ts'
+import { about, ACTIONS, COPIES, KEY, KIND_ICON, METHODS, OLD_PROJECT_SETTING, PROJECT, PROVIDER_NAMES, VALUE, type CopyRow, type Options, type Overview } from './shared.ts'
 
 export const NO_KEY = 'Add your Cubicle API key in Settings → Cloud machines (an org key with write scope, from cubicle.sh).'
 
@@ -51,8 +53,8 @@ export function cloudMachinesExtension(options: CloudOptions = {}) {
     settings: [{
       id: 'cloud-machines', title: 'Cloud machines',
       settings: [
-        { key: KEY.cubicle, title: 'Cubicle API key', description: 'An organization key with write scope.', type: { type: 'secret', placeholder: 'cbk_…' } },
-        { key: KEY.idleMinutes, title: 'Sleep after', description: 'Minutes with nothing working.', type: { type: 'number', min: 1, max: 240, step: 1 }, default: 5 },
+        { key: KEY.cubicle, title: 'Cubicle', description: 'An organization’s API key, with write scope.', type: { type: 'secret', placeholder: 'cbk_…' } },
+        { key: KEY.idleMinutes, title: 'Sleep when idle for', description: 'Minutes with nothing working.', type: { type: 'number', min: 1, max: 240, step: 1 }, default: 5 },
         { key: KEY.fromSource, title: 'Superego from source', description: 'From your checkout’s main branch, not the newest release.', type: { type: 'boolean' }, default: false },
         { key: KEY.superego, title: 'Superego checkout', description: 'For Superego from source.', type: { type: 'string', placeholder: '~/dev/superego' }, default: '~/dev/superego' },
       ],
@@ -70,6 +72,42 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   let last: Omit<Overview, 'configured'> = { machines: [], templates: [] }
   const show = () => value.set({ configured, ...last } as unknown as Json)
 
+  // What's copied to a new machine: each off until the user turns it on. Drawn by the window half, which says what's there.
+  const profilesHere = async () => (await superego.dispatch('profile.list', { cwd: homedir() }) as { scope: string; name: string; dir: string }[]).filter((p) => p.scope === 'user')
+  const shown = (path: string) => path.startsWith(`${homedir()}/`) ? `~/${path.slice(homedir().length + 1)}` : path
+  const agents = (name: string) => join(superego.agentsDir, name)
+  const there = (path: string) => stat(path).then(() => true, () => false)
+  superego.settings.register({
+    id: COPIES, title: 'Copied to new cloud VMs', ui: COPIES, order: 71,
+    settings: ([[KEY.copyInstructions, 'Global instructions'], [KEY.copySkills, 'Skills'], [KEY.copyProfiles, 'Profiles'], [KEY.copyLocal, 'This computer’s instructions']] as const)
+      .map(([key, title]) => ({ key, title, type: { type: 'boolean' as const }, default: false, hidden: () => true })),
+    dataReads: [KEY.copyInstructions, KEY.copySkills, KEY.copyProfiles, KEY.copyLocal],
+    data: async (): Promise<Json> => {
+      const [skills, profiles, global, local] = await Promise.all([skillsIn(agents('skills')), profilesHere().catch(() => []), there(agents('AGENTS.md')), there(agents('AGENTS.local.md'))])
+      const none = (path: string) => `No ${shown(path)}`
+      const rows: Omit<CopyRow, 'on'>[] = [
+        { key: KEY.copyInstructions, title: 'Global instructions', detail: global ? shown(agents('AGENTS.md')) : none(agents('AGENTS.md')), ...(global ? {} : { missing: true }) },
+        { key: KEY.copySkills, title: 'Skills', detail: skills.skills ? `${skills.skills} in ${shown(agents('skills'))}${skills.links ? `; ${skills.links} linked from elsewhere ${skills.links === 1 ? 'stays' : 'stay'} here` : ''}` : none(agents('skills')), ...(skills.skills ? {} : { missing: true }) },
+        { key: KEY.copyProfiles, title: 'Profiles', detail: profiles.length ? profiles.map((p) => p.name).join(', ') : 'None of your own', ...(profiles.length ? {} : { missing: true }) },
+        { key: KEY.copyLocal, title: 'This computer’s instructions', detail: local ? shown(agents('AGENTS.local.md')) : none(agents('AGENTS.local.md')), ...(local ? {} : { missing: true }) },
+      ]
+      return { rows: rows.map((r): CopyRow => ({ ...r, on: superego.settings.get<boolean>(r.key) === true })) } as unknown as Json
+    },
+  })
+  async function copied(): Promise<Copied[]> {
+    const on = (key: string) => superego.settings.get<boolean>(key)
+    return [
+      ...(on(KEY.copyInstructions) ? [{ id: 'instructions' as const, from: agents('AGENTS.md'), to: '.agents/AGENTS.md' }] : []),
+      ...(on(KEY.copyLocal) ? [{ id: 'local' as const, from: agents('AGENTS.local.md'), to: '.agents/AGENTS.local.md' }] : []),
+      ...(on(KEY.copySkills) ? [{ id: 'skills' as const, from: agents('skills'), to: '.agents/skills' }] : []),
+      ...(on(KEY.copyProfiles) ? (await profilesHere()).map((p) => ({ id: 'profiles' as const, from: p.dir, to: `.superego/profiles/${p.name}` })) : []),
+    ]
+  }
+  const reports = superego.jsonFile<Json>('models.json', {
+    empty: [], check: (data) => Array.isArray(data) ? undefined : 'it isn’t a list',
+    trouble: (words) => { if (words) superego.problem(`cloud-machines: its models file: ${words}`) },
+  })
+
   // Cubicle's key, from before each provider had its own: moved, never asked for again; read from there until it is.
   const moved = (async () => {
     if (await superego.secrets.get(KEY.cubicle) || !await superego.secrets.get(KEY.apiKey)) return
@@ -86,13 +124,41 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     if (!key) throw new RpcError('no_key', NO_KEY)
     return options.provider ? options.provider(key) : PROVIDERS[id].open(key, options)
   }
-  const refreshConfigured = async () => { configured = Boolean(await keyOf('cubicle')); show() }
+  const refreshConfigured = async () => {
+    configured = Boolean(await keyOf('cubicle'))
+    show()
+    await split
+    if (configured) await environments().catch((error) => console.error(`cloud-machines: listing environments: ${message(error)}`))
+  }
+  /** The account's environments, their names; what Project settings offers from now. */
+  async function environments() {
+    const names = (await (await provider('cubicle')).environments()).map((e) => e.name)
+    offerEnvironments(names)
+    return names
+  }
 
-  superego.projectSetting({
-    key: PROJECT_SETTING, title: 'Cloud machines',
-    description: 'The environment its cloud machines get, and whether the disk after .agents/setup is saved as a template.',
-    schema: obj({ size: opt(str()), environment: opt(str()), saveTemplate: opt(bool()) }),
+  const choices = (all: { value: string; title: string }[]) => ({ anyOf: all.map(({ value, title }) => ({ const: value, title })) }) as unknown as JsonSchema
+  superego.projectSetting({ key: PROJECT.size, title: 'Cloud VM size', schema: choices(SIZES.map((s) => ({ value: s.id, title: s.label }))) })
+  superego.projectSetting({ key: PROJECT.template, title: 'Cloud VM template', description: 'Save the whole disk after .agents/setup, secrets it wrote included, for the next VM to start from. In reach of anyone in your Cubicle organization.', schema: bool() })
+  /** Its choices are the account's environments, as last listed. */
+  const offerEnvironments = (names: string[]) => superego.projectSetting({
+    key: PROJECT.environment, title: 'Cloud VM environment', description: 'Its variables, such as model keys, reach everything that runs there.',
+    schema: choices([{ value: '', title: 'None' }, ...names.map((name) => ({ value: name, title: name }))]),
   })
+  offerEnvironments([])
+  // They were one setting: each project's is taken apart, once.
+  const split = (async () => {
+    const old = (await superego.projects.list()).filter((p) => p.settings[OLD_PROJECT_SETTING] !== undefined)
+    if (!old.length) return
+    const withdraw = superego.projectSetting({ key: OLD_PROJECT_SETTING, title: 'Cloud machines', schema: obj({}, { open: true }) })
+    try {
+      for (const p of old) {
+        const { environment, saveTemplate } = p.settings[OLD_PROJECT_SETTING] as { environment?: string | null; saveTemplate?: boolean }
+        if (environment) offerEnvironments([environment])
+        await superego.projects.update(p.id, { settings: { [OLD_PROJECT_SETTING]: null, ...(environment ? { [PROJECT.environment]: environment } : {}), ...(saveTemplate ? { [PROJECT.template]: true } : {}) } })
+      }
+    } finally { withdraw() }
+  })().catch((error) => superego.problem(`cloud-machines: what its projects' machines get wasn't moved to their Project settings: ${message(error)}`))
 
   const file = superego.jsonFile<Json>('state.json', {
     empty: EMPTY as unknown as Json,
@@ -107,6 +173,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     add: async (machine) => (await superego.machines.add(machine)).id,
     own: (owner, claim) => superego.machines.own(owner, { claim }),
     sleep: (link) => superego.machines.sleep(link),
+    refresh: (link) => superego.machines.refresh(link),
     remove: (link) => superego.machines.remove(link),
     entries: () => superego.machines.list(),
     watch: (link, listener) => superego.machines.watchThreads(link, listener),
@@ -119,6 +186,10 @@ function setup(superego: DaemonApi, options: CloudOptions) {
 
   // One at a time: two machines made at once would clone it twice.
   let fetching: Promise<SuperegoSource> | undefined
+  /** The Superego a new machine will get, as far as it's known without asking anyone. */
+  const superegoNow = () => (superego.settings.get<boolean>(KEY.fromSource)
+    ? superegoFromCheckout(g, expand(superego.settings.get<string>(KEY.superego) || '~/dev/superego'))
+    : releaseHere(g, join(superego.dir, 'superego.git'))).then((s) => s.commit, () => null)
   async function superegoSource(): Promise<SuperegoSource> {
     if (superego.settings.get<boolean>(KEY.fromSource)) {
       const dir = expand(superego.settings.get<string>(KEY.superego) || '~/dev/superego')
@@ -144,6 +215,8 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     pinHostKey: (host, key) => pinHostKey(host, key, ...(options.knownHosts ? [options.knownHosts] : [])),
     idleSeconds: () => Math.max(60, Math.round((superego.settings.get<number>(KEY.idleMinutes) ?? 5) * 60)),
     superegoSource,
+    copied, scratch: join(superego.dir, 'tmp'),
+    models: { read: async () => await reports.read() as unknown as Reported[], save: (all) => reports.save(all as unknown as Json) },
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
     owned: () => offerPlaces(),
     publish: (overview) => { last = overview; show() },
@@ -163,12 +236,27 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     void engine.applyIdle().catch((error) => console.error(`cloud-machines: ${message(error)}`))
   })
 
-  const choiceOf = (settings: Record<string, Json> | undefined) => (settings?.[PROJECT_SETTING] ?? {}) as ProjectChoice
+  const choiceOf = (settings: Record<string, Json> | undefined) => ({
+    size: settings?.[PROJECT.size] as string | undefined, environment: settings?.[PROJECT.environment] as string | undefined, saveTemplate: settings?.[PROJECT.template] === true,
+  })
 
-  /** What a project's machines get, as last chosen for it. */
+  /** What a project's machines get, as last chosen for it; `environment` undefined: never. */
   async function chosen(project: string | undefined) {
-    const choice = project ? choiceOf((await superego.projects.get(project)).settings) : {}
-    return { size: choice.size ?? SIZES[0]!.id, environment: choice.environment ?? null, saveTemplate: Boolean(choice.saveTemplate) }
+    await split
+    const { size = SIZES[0]!.id, environment, saveTemplate } = choiceOf(project ? (await superego.projects.get(project)).settings : undefined)
+    return { size, environment, saveTemplate }
+  }
+  /** The first time a project's thread gets a VM: which environment they get, asked once, before anything's made. */
+  async function environmentFor(start: PlaceStart, job: JobHandle, project: string) {
+    const names = await environments()
+    if (!names.length) return ''
+    const answer = await job.ask({
+      id: 'environment', title: `Which environment do ${project}’s VMs get?`, detail: 'Its variables, such as model keys, reach everything that runs there.',
+      choices: [...names.map((name) => ({ id: `env:${name}`, label: name })), { id: 'none', label: 'None' }],
+    })
+    const environment = answer.startsWith('env:') ? answer.slice(4) : ''
+    if (start.project) await superego.projects.update(start.project, { settings: { [PROJECT.environment]: environment } })
+    return environment
   }
   const committed = ({ cwd }: PlaceQuery) => g.run(cwd, ['rev-parse', '--quiet', '--verify', 'HEAD']).then(() => true, () => false)
   const offer = (spec: PlaceSpec) => { superego.place(spec); options.place?.(spec) }
@@ -181,30 +269,40 @@ function setup(superego: DaemonApi, options: CloudOptions) {
       if (!await keyOf(id)) return undefined
       return await committed(at) ? true : { unavailable: 'Needs a git repository with a commit' }
     },
-    async describe({ cwd }) {
+    async describe({ cwd, project }) {
       const { branch, commit } = await headOf(g, cwd)
       const files = (await g.run(cwd, ['status', '--porcelain'])).split('\n').filter(Boolean).length
       const from = `${branch ?? commit.slice(0, 7)} as it is on this computer`
-      return { note: files ? `${from} · ${files} uncommitted file${files === 1 ? ' stays' : 's stay'} here` : from }
+      // Not known isn't in the way of anything: the models are there once it's up.
+      const models = await engine.models(id, (await chosen(project)).environment || null, await superegoNow()).catch((error) => { console.error(`cloud-machines: the models a new one will have: ${message(error)}`); return undefined })
+      return { ...(models ? { models } : {}), note: files ? `${from} · ${files} uncommitted file${files === 1 ? ' stays' : 's stay'} here` : from }
     },
-    prepare: async (start, job) => engine.prepare(id, start, await chosen(start.project), job),
+    async prepare(start, job) {
+      const choice = await chosen(start.project)
+      const environment = choice.environment ?? (engine.knows(start.id) ? '' : await environmentFor(start, job, start.project ? (await superego.projects.get(start.project)).name : 'this folder'))
+      return engine.prepare(id, start, { ...choice, environment }, job)
+    },
     discard: (start) => engine.discard(id, start),
   }) }
 
   superego.method(METHODS.options, async (): Promise<Options> => {
-    const projects = (await superego.projects.list()).map((p) => ({ id: p.id, name: p.name, ...choiceOf(p.settings) }))
-    let environments: string[] = []
+    await split
+    const projects = (await superego.projects.list()).map((p) => {
+      const { size, environment, saveTemplate } = choiceOf(p.settings)
+      return { id: p.id, name: p.name, saveTemplate, ...(size ? { size } : {}), ...(environment ? { environment } : {}) }
+    })
+    let names: string[] = []
     let sizes = SIZES
     let problem: string | undefined
     try {
       const p = await provider('cubicle')
-      const [envs, limits] = await Promise.all([p.environments(), p.limits()])
-      environments = envs.map((e) => e.name)
+      const [envs, limits] = await Promise.all([environments(), p.limits()])
+      names = envs
       sizes = SIZES.filter((s) => limits.sizes.includes(s.id))
     } catch (error) {
       problem = message(error)
     }
-    return { projects, sizes, environments, ...(problem ? { problem } : {}) }
+    return { projects, sizes, environments: names, ...(problem ? { problem } : {}) }
   })
 
   superego.method(METHODS.log, async ({ id, kind }) => {
@@ -222,9 +320,8 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     name: opt(str()), size: str(), project: opt(str()), environment: opt(str()), saveTemplate: opt(bool()),
   }), async ({ name, size, project, environment, saveTemplate }) => {
     if (project) {
-      const p = await superego.projects.get(project)
-      const choice: ProjectChoice = { ...choiceOf(p.settings), ...(environment !== undefined ? { environment: environment || undefined } : {}), ...(saveTemplate !== undefined ? { saveTemplate } : {}), size }
-      await superego.projects.update(project, { settings: { [PROJECT_SETTING]: JSON.parse(JSON.stringify(choice)) as Json } })
+      if (environment) await environments()
+      await superego.projects.update(project, { settings: { [PROJECT.size]: size, [PROJECT.environment]: environment ?? '', [PROJECT.template]: Boolean(saveTemplate) } })
     }
     return engine.create({ ...(name ? { name } : {}), size, ...(project ? { project } : {}), ...(environment ? { environment } : {}), saveTemplate: Boolean(saveTemplate) })
   })
@@ -233,9 +330,10 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   act(ACTIONS.removeLeft, 'Delete a Box left behind', obj({ box: str() }), ({ box }) => engine.removeLeft(box))
   act(ACTIONS.sleep, 'Put a cloud machine to sleep', obj({ id: str() }), ({ id }) => engine.sleep(id))
   act(ACTIONS.setup, 'Run .agents/setup again', obj({ id: str() }), ({ id }) => engine.rerunSetup(id))
+  act(ACTIONS.update, 'Update Superego on a cloud machine', obj({ id: str() }), ({ id }) => engine.update(id))
   act(ACTIONS.forget, 'Delete a cloud template', obj({ snapshot: str() }), ({ snapshot }) => engine.forgetTemplate(snapshot))
   act(ACTIONS.rebuild, 'Rebuild a cloud template', obj({ project: opt(str()) }), async ({ project }) => {
-    const choice = project ? choiceOf((await superego.projects.get(project)).settings) : {}
-    return engine.rebuild(project, choice)
+    const { environment, saveTemplate } = await chosen(project)
+    return engine.rebuild(project, { environment: environment || null, saveTemplate })
   })
 }

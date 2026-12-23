@@ -1,25 +1,24 @@
-// cloud-machines, UI half: a page in the sidebar's footer listing this extension's machines (how each stands, its
-// size, what it has cost so far as an estimate) with what can be done to each, the templates, and New. Everything that
-// spends money or deletes goes through the daemon half's consent actions, so only the user does it from here.
+// cloud-machines, UI half: the Cloud machines page (each machine as it stands, what it has cost, what can be done with it;
+// the templates; what was left behind; New…), and the rows of Settings' "Copied to new cloud VMs". A machine that belongs
+// to a thread is lived with in its thread: here it's named by it, slept and woken. A kept one is updated and deleted here
+// too. Waking and deleting are the core's (machine.wake, machine.delete); what's asked as one goes is drawn by
+// Superego's own row (MachineJob). Everything that spends or deletes is a consent action: only the user does it from here.
 import { useEffect, useState } from 'react'
 import {
-  Button, call, ConfirmDialog, defineUiExtension, Dialog, Glyph, has, HardDrivesIcon, PaneMessage, Select, Switch, TextField,
+  Button, call, CloudIcon, ConfirmDialog, defineUiExtension, Dialog, DotsThreeIcon, Glyph, has, IconButton, MachineJob, Menu, MoonIcon, PaneMessage, Select, Switch, TextField,
   useDispatch, useMachines, useMethod, useShell, useValue, WarningIcon,
-  type GlyphShape, type MachineEntry,
+  type MachineEntry, type SettingsComponentProps,
 } from 'superego/ui'
 import {
-  about, ACTIONS, dollars, METHODS, PAGE, STEP_WORDS, VALUE,
-  type Before, type MachineView, type Options, type Overview, type Shown, type TemplateView,
+  about, ACTIONS, COPIES, dollars, METHODS, PAGE, PROVIDER_NAMES, STEP_WORDS, VALUE,
+  type Before, type CopyRow, type MachineView, type Options, type Overview, type Shown, type TemplateView,
 } from './shared.ts'
 
-const SHAPES: Record<Shown, GlyphShape> = {
-  creating: 'working', 'setting up': 'working', waking: 'working', deleting: 'working', template: 'working',
-  awake: 'done', asleep: 'idle', 'setup failed': 'error', failed: 'error', unknown: 'offline',
-}
 const WORDS: Record<Shown, string> = {
-  creating: 'Creating', 'setting up': 'Setting up', waking: 'Waking', deleting: 'Deleting', template: 'Building template',
-  awake: 'Awake', asleep: 'Asleep', 'setup failed': 'Setup failed', failed: 'Failed', unknown: 'Unknown',
+  creating: 'Making it', 'setting up': 'Setting up', waking: 'Waking', updating: 'Updating Superego', deleting: 'Deleting', template: 'Building a template',
+  awake: 'Awake', asleep: 'Asleep', 'setup failed': 'Awake, setup failed', failed: 'Failed', unknown: 'Not known',
 }
+const BUSY = new Set<Shown>(['creating', 'setting up', 'waking', 'updating', 'deleting', 'template'])
 
 /** The machine whose daemon makes them: this computer's, else the first that runs the extension. */
 function useHome(): MachineEntry | undefined {
@@ -27,6 +26,8 @@ function useHome(): MachineEntry | undefined {
   return machines.find((m) => !m.remote) ?? machines[0]
 }
 
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+const DAY = 24 * 3600_000
 const ago = (at: number) => {
   const minutes = Math.round((Date.now() - at) / 60_000)
   if (minutes < 1) return 'now'
@@ -34,6 +35,8 @@ const ago = (at: number) => {
   const hours = Math.round(minutes / 60)
   return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`
 }
+const old = (at: number) => { const days = Math.floor((Date.now() - at) / DAY); return days < 1 ? 'Made today' : `${count(days, 'day')} old` }
+const provider = (id: string) => PROVIDER_NAMES[id] ?? id
 
 function useAct(machine: MachineEntry) {
   const dispatch = useDispatch()
@@ -48,7 +51,7 @@ function useAct(machine: MachineEntry) {
 function Log({ machine, m, onClose }: { machine: MachineEntry; m: MachineView; onClose(): void }) {
   const kinds = [['setup', 'Setup'], ['create', 'Steps'], ['tools', 'Basics'], ['superego', 'Superego'], ['resume', 'Resume']] as const
   const [kind, setKind] = useState<string>(m.setup ? 'setup' : 'create')
-  const live = m.shown === 'creating' || m.shown === 'setting up' || m.shown === 'template'
+  const live = BUSY.has(m.shown)
   const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!live) return
@@ -68,85 +71,95 @@ function Log({ machine, m, onClose }: { machine: MachineEntry; m: MachineView; o
   )
 }
 
-function workWords(before: Before | undefined, asleep: boolean) {
-  if (!before) return 'Looking at what isn’t landed there…'
-  const said: string[] = []
-  const { work } = before
-  const branches = work?.branches ?? []
-  const dirty = work?.dirty ?? []
-  const parts = [
-    branches.length ? `${branches.length} unlanded branch${branches.length === 1 ? '' : 'es'} (${branches.slice(0, 3).join(', ')}${branches.length > 3 ? ', …' : ''})` : '',
-    dirty.length ? `uncommitted changes in ${dirty.length} worktree${dirty.length === 1 ? '' : 's'}` : '',
-  ].filter(Boolean)
-  if (before.failed) said.push(`Couldn't check what isn't landed: ${before.failed}.`)
-  if (work && before.fresh) { if (parts.length) said.push(`It has ${parts.join(' and ')}.`) }
-  else if (work) said.push(`${asleep ? 'Asleep; when' : 'When'} last checked, ${ago(work.at)}, it had ${parts.length ? parts.join(' and ') : 'nothing unlanded'}.`)
-  else if (!before.failed) said.push(`What isn't landed there was never checked.`)
-  if (before.working.length) said.push(`Working there: ${before.working.join(', ')}.`)
-  if (before.waiting.length) said.push(`Waiting on you there: ${before.waiting.join(', ')}.`)
-  return said.join(' ')
-}
-
+/**
+ * Asked before a kept one goes. One the core has is put away first (what isn't landed is asked about, its branches
+ * brought here), so only what works there now is said; one it never had goes as it is.
+ */
 function Delete({ machine, m, onClose }: { machine: MachineEntry; m: MachineView; onClose(): void }) {
   const dispatch = useDispatch()
   const [before, setBefore] = useState<Before>()
   useEffect(() => {
     let live = true
-    call(machine.id, METHODS.work, { id: m.id }).then(
-      (b) => { if (live) setBefore(b as Before) },
-      (error: Error) => { if (live) setBefore({ work: m.work ?? null, fresh: false, failed: error.message, working: [], waiting: [] }) },
-    )
+    call(machine.id, METHODS.work, { id: m.id }).then((b) => { if (live) setBefore(b as Before) }, (error: Error) => console.error(`cloud-machines: what works on ${m.name}: ${error.message}`))
     return () => { live = false }
   }, [machine.id, m.id])
-  const words = workWords(before, m.shown === 'asleep')
+  const at = [...before?.working ?? [], ...before?.waiting ?? []]
+  const said = m.owned
+    ? `What isn’t committed is asked about, and its branches come to this computer first.${at.length ? ` At work or waiting there: ${at.join(', ')}.` : ''}`
+    : 'Whatever is on it goes with it.'
   return (
-    <ConfirmDialog title={`Delete ${m.name}?`} tone="danger" confirmLabel="Delete"
-      description={`${words ? `${words} ` : ''}Its Box and disk go; this can't be undone.`}
-      onConfirm={() => (m.owned ? dispatch('machine.delete', { id: m.link, thread: m.thread ?? null }, { machine: machine.id }) : dispatch(ACTIONS.remove, { id: m.id }, { machine: machine.id })).then(() => {})} onClose={onClose} />
+    <ConfirmDialog title={`Delete ${m.name}?`} tone="danger" confirmLabel="Delete" description={said} onClose={onClose}
+      onConfirm={() => (m.owned ? dispatch('machine.delete', { id: m.link, thread: null }, { machine: machine.id }) : dispatch(ACTIONS.remove, { id: m.id }, { machine: machine.id })).then(() => {})} />
   )
+}
+
+/** Its mark: a thread's is a cloud, a kept one its letters in its colour; a moon, asleep. */
+function Mark({ m, entry }: { m: MachineView; entry: MachineEntry | undefined }) {
+  if (BUSY.has(m.shown)) return <span className="cm-row__mark"><Glyph shape="working" label={WORDS[m.shown]} /></span>
+  if (m.shown === 'failed') return <span className="cm-row__mark cm-row__mark--error"><Glyph shape="error" label={WORDS.failed} /></span>
+  if (m.shown === 'asleep') return <span className="cm-row__mark"><MoonIcon size={15} aria-hidden /></span>
+  if (entry && entry.thread === undefined && entry.colour) {
+    return <span className="cm-row__mark cm-row__letters" style={{ color: `var(--superego-machine-${entry.colour})` }} aria-hidden>{m.name.slice(0, 2)}</span>
+  }
+  return <span className="cm-row__mark"><CloudIcon size={15} aria-hidden /></span>
+}
+
+/** How it stands, whose it is, and when it goes: one line. */
+function stands(m: MachineView) {
+  const step = m.steps.find((s) => s.state === 'running')
+  const days = m.shown === 'asleep' && m.expiresAt ? Math.max(0, Math.ceil((m.expiresAt - Date.now()) / DAY)) : undefined
+  return [
+    (m.shown === 'creating' || m.shown === 'template' || m.shown === 'setting up') && step ? STEP_WORDS[step.step] : WORDS[m.shown],
+    m.project?.name, provider(m.provider),
+    // A kept one is started before that, so it isn't.
+    days === undefined || !m.thread ? undefined : days ? `Deleted by ${provider(m.provider)} in ${count(days, 'day')}` : `Deleted by ${provider(m.provider)} today`,
+  ].filter(Boolean).join(' · ')
 }
 
 function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
   const { act, error } = useAct(machine)
+  const dispatch = useDispatch()
+  const entry = useMachines().find((x) => x.id === m.link)
   const [open, setOpen] = useState<'log' | 'delete'>()
-  const wake = () => act('machine.wake', { id: m.link })
-  const busy = m.shown === 'creating' || m.shown === 'setting up' || m.shown === 'waking' || m.shown === 'deleting' || m.shown === 'template'
+  const run = (id: string, params: Record<string, unknown> = { id: m.id }) => void act(id, params).catch(() => { /* said on the row */ })
+  const wake = () => run('machine.wake', { id: m.link })
+  const awake = m.shown === 'awake' || m.shown === 'setup failed'
+  // One of a thread's own goes with its thread, archived there.
+  const kept = !m.thread && !m.template
+  const thread = m.thread && m.link && !m.thread.startsWith('start.') ? { machine: m.link, thread: m.thread } : undefined
   return (
     <li className="cm-row">
-      <div className="cm-row__head">
-        <Glyph shape={SHAPES[m.shown]} label={WORDS[m.shown]} />
-        <span className="cm-row__name superego-selectable">{m.name}</span>
-        <span className="cm-row__state">{WORDS[m.shown]}</span>
-        <span className="cm-row__meta">
-          {[m.project?.name, m.size, m.environment].filter(Boolean).join(' · ')}
-        </span>
-        <span className="cm-row__cost" title="Estimated from the time it was seen awake, at Cubicle's rate for its size">{dollars(m.cost)} so far (est.)</span>
+      <Mark m={m} entry={entry} />
+      <div className="cm-row__what">
+        {thread
+          ? <button type="button" className="cm-row__name cm-row__name--link" onClick={() => void dispatch('thread.select', thread).catch((e: Error) => console.error(`cloud-machines: showing ${m.name}: ${e.message}`))}>{m.name}</button>
+          : <span className="cm-row__name superego-selectable">{m.name}</span>}
+        <span className="cm-row__stands">{stands(m)}</span>
       </div>
-      {(m.shown === 'creating' || m.shown === 'template' || m.shown === 'failed') && m.steps.length > 0 && (
-        <ol className="cm-steps">
-          {m.steps.filter((s) => s.state !== 'skipped').map((s) => (
-            <li key={s.step} className={`cm-steps__step cm-steps__step--${s.state}`}>
-              <Glyph shape={s.state === 'done' ? 'landed' : s.state === 'failed' ? 'error' : 'working'} />
-              {STEP_WORDS[s.step]}{s.note && s.state !== 'failed' ? <span className="cm-row__note"> · {s.note}</span> : null}
-            </li>
-          ))}
-        </ol>
-      )}
-      {m.error && <p className="cm-row__error superego-selectable">{m.error}</p>}
-      {m.warnings.map((w) => <p key={w} className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {w}</p>)}
-      {error && <p className="cm-row__error superego-selectable">{error}</p>}
+      <span className="cm-row__cost" title={`Estimated from the time it was awake, at ${provider(m.provider)}’s rate for its size (${m.size})`}>{dollars(m.cost)}</span>
       <div className="cm-row__actions">
-        {m.retry && !m.template && (
-          <Button variant="primary" onClick={() => void (m.retry === 'wake' ? wake() : act(ACTIONS.retry, { id: m.id })).catch(() => {})}>Retry</Button>
-        )}
-        {m.shown === 'asleep' && <Button onClick={() => void wake().catch(() => {})}>Wake</Button>}
-        {(m.shown === 'awake' || m.shown === 'setup failed') && <Button onClick={() => void act(ACTIONS.sleep, { id: m.id }).catch(() => {})}>Sleep</Button>}
-        <Button variant="ghost" onClick={() => setOpen('log')}>{m.setup ? 'Setup log' : 'Log'}</Button>
-        {m.project && !busy && (m.shown === 'awake' || m.shown === 'setup failed') && (
-          <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>Run setup again</Button>
-        )}
-        {m.shown !== 'deleting' && <Button variant="ghost" className="cm-row__delete" onClick={() => setOpen('delete')}>Delete</Button>}
+        {m.retry ? <Button variant="primary" onClick={() => m.retry === 'wake' ? wake() : run(ACTIONS.retry)}>Retry</Button>
+          : m.shown === 'asleep' ? <Button onClick={wake}>Wake</Button>
+          : awake ? <Button onClick={() => run(ACTIONS.sleep)}>Sleep</Button> : null}
+        <Menu.Root>
+          <Menu.Trigger render={<IconButton variant="ghost" label={`More for ${m.name}`}><DotsThreeIcon size={16} aria-hidden /></IconButton>} />
+          <Menu.Popup align="end">
+            <Menu.Item onClick={() => setOpen('log')}>Show log…</Menu.Item>
+            {awake && m.project && <Menu.Item onClick={() => run(ACTIONS.setup)}>Run setup again</Menu.Item>}
+            {awake && kept && <Menu.Item onClick={() => run(ACTIONS.update)}>Update Superego</Menu.Item>}
+            {kept && m.shown !== 'deleting' && <Menu.Separator />}
+            {kept && m.shown !== 'deleting' && <Menu.Item onClick={() => setOpen('delete')}>Delete…</Menu.Item>}
+          </Menu.Popup>
+        </Menu.Root>
       </div>
+      {(m.error || error || m.warnings.length > 0) && (
+        <div className="cm-row__said">
+          {m.error && <p className="cm-row__error superego-selectable">{m.error}</p>}
+          {error && <p className="cm-row__error superego-selectable" role="alert">{error}</p>}
+          {m.warnings.map((w) => <p key={w} className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {w}</p>)}
+        </div>
+      )}
+      {kept && entry && <div className="cm-row__job"><MachineJob machine={entry} /></div>}
       {open === 'log' && <Log machine={machine} m={m} onClose={() => setOpen(undefined)} />}
       {open === 'delete' && <Delete machine={machine} m={m} onClose={() => setOpen(undefined)} />}
     </li>
@@ -166,6 +179,7 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
   useEffect(() => {
     setEnvironment(chosen?.environment ?? null)
     setTemplate(Boolean(chosen?.saveTemplate))
+    setSize(chosen?.size ?? null)
   }, [chosen?.id])
   const sizeNow = size ?? options?.sizes[0]?.id ?? null
   const create = async () => {
@@ -173,7 +187,7 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
     setBusy(true)
     try {
       await act(ACTIONS.create, {
-        size: sizeNow, ...(name.trim() ? { name: name.trim() } : {}), ...(project ? { project, saveTemplate: template } : {}),
+        size: sizeNow, name: name.replace(/^-+|-+$/g, ''), ...(project ? { project, saveTemplate: template } : {}),
         ...(environment ? { environment } : project ? { environment: '' } : {}),
       })
       onClose()
@@ -182,15 +196,15 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
   return (
     <Dialog title="New cloud machine" onClose={onClose} footer={<>
       <Button onClick={onClose}>Cancel</Button>
-      <Button variant="primary" disabled={busy || !sizeNow || Boolean(options?.problem)} onClick={() => void create()}>Create</Button>
+      <Button variant="primary" disabled={busy || !name || !sizeNow || Boolean(options?.problem)} onClick={() => void create()}>Create</Button>
     </>}>
       <div className="cm-form">
         {(options?.problem || optionsError) && <p className="cm-row__error">{options?.problem ?? optionsError?.message}</p>}
+        <label className="cm-form__field"><span>Name</span>
+          <TextField autoFocus value={name} onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, '-'))} />
+        </label>
         <label className="cm-form__field"><span>Project</span>
           <Select options={(options?.projects ?? []).map((p) => ({ value: p.id, label: p.name }))} value={project} onChange={setProject} nullLabel="None" />
-        </label>
-        <label className="cm-form__field"><span>Name</span>
-          <TextField value={name} onChange={(e) => setName(e.target.value.toLowerCase())} placeholder="Automatic" />
         </label>
         <label className="cm-form__field"><span>Size</span>
           <Select options={(options?.sizes ?? []).map((s) => ({ value: s.id, label: `${s.label} · $${s.dollarsPerHour}/h awake` }))} value={sizeNow} onChange={setSize} />
@@ -223,30 +237,64 @@ function Templates({ machine, templates, projects }: { machine: MachineEntry; te
   const { act, error } = useAct(machine)
   const [asking, setAsking] = useState<{ t: TemplateView; what: 'rebuild' | 'delete' }>()
   if (!templates.length) return null
-  const nameOf = (t: TemplateView) => t.kind === 'base' ? 'the base template' : `${projects.find((p) => p.id === t.project)?.name ?? t.project}’s template`
+  const nameOf = (t: TemplateView) => t.kind === 'base' ? 'the template for any project' : `${projects.find((p) => p.id === t.project)?.name ?? t.project}’s template`
   return (
     <section className="cm-section">
       <h3 className="cm-section__title">Templates</h3>
       <ul className="cm-list">
         {templates.map((t) => (
-          <li key={t.snapshot} className="cm-template">
-            <span className="cm-template__name">{t.kind === 'base' ? 'Base' : projects.find((p) => p.id === t.project)?.name ?? t.project}</span>
-            <span className="cm-row__meta">{t.size} · {ago(t.createdAt)}</span>
-            <Button variant="ghost" onClick={() => setAsking({ t, what: 'rebuild' })}>Rebuild</Button>
-            <Button variant="ghost" className="cm-row__delete" onClick={() => setAsking({ t, what: 'delete' })}>Delete</Button>
+          <li key={t.snapshot} className="cm-row">
+            <div className="cm-row__what">
+              <span className="cm-row__name">{t.kind === 'base' ? 'Any project' : projects.find((p) => p.id === t.project)?.name ?? t.project}</span>
+              <span className="cm-row__stands">{provider(t.provider)} · {old(t.createdAt)}</span>
+            </div>
+            <div className="cm-row__actions">
+              <Button onClick={() => setAsking({ t, what: 'rebuild' })}>Rebuild</Button>
+              <Menu.Root>
+                <Menu.Trigger render={<IconButton variant="ghost" label={`More for ${nameOf(t)}`}><DotsThreeIcon size={16} aria-hidden /></IconButton>} />
+                <Menu.Popup align="end"><Menu.Item onClick={() => setAsking({ t, what: 'delete' })}>Delete…</Menu.Item></Menu.Popup>
+              </Menu.Root>
+            </div>
           </li>
         ))}
       </ul>
       {error && <p className="cm-row__error">{error}</p>}
       {asking?.what === 'rebuild' && (
         <ConfirmDialog title={`Rebuild ${nameOf(asking.t)}?`} confirmLabel="Rebuild" onClose={() => setAsking(undefined)}
-          description="A small Box makes it again from scratch, then goes. This one is replaced once the new one is saved."
+          description="A small VM makes it again from scratch, then goes. This one is replaced once the new one is saved."
           onConfirm={() => act(ACTIONS.rebuild, asking.t.project ? { project: asking.t.project } : {}).then(() => {})} />
       )}
       {asking?.what === 'delete' && (
         <ConfirmDialog title={`Delete ${nameOf(asking.t)}?`} tone="danger" confirmLabel="Delete" onClose={() => setAsking(undefined)}
           description="New machines start without it until one is saved again."
           onConfirm={() => act(ACTIONS.forget, { snapshot: asking.t.snapshot }).then(() => {})} />
+      )}
+    </section>
+  )
+}
+
+/** Boxes with this extension's label that nothing here knows of: stopped already, so they cost nothing. */
+function LeftBehind({ machine, left }: { machine: MachineEntry; left: NonNullable<Overview['left']> }) {
+  const { act, error } = useAct(machine)
+  const [asking, setAsking] = useState<(typeof left)[number]>()
+  return (
+    <section className="cm-section">
+      <h3 className="cm-section__title">Left behind</h3>
+      <ul className="cm-list">
+        {left.map((x) => (
+          <li key={x.box} className="cm-row">
+            <div className="cm-row__what">
+              <span className="cm-row__name superego-selectable">{x.name}</span>
+              <span className="cm-row__stands">Stopped · {provider(x.provider)} · Made from here, by nothing here now</span>
+            </div>
+            <div className="cm-row__actions"><Button onClick={() => setAsking(x)}>Delete…</Button></div>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="cm-row__error">{error}</p>}
+      {asking && (
+        <ConfirmDialog title={`Delete ${asking.name}?`} tone="danger" confirmLabel="Delete" description="Whatever is on it goes with it." onClose={() => setAsking(undefined)}
+          onConfirm={() => act(ACTIONS.removeLeft, { box: asking.box }).then(() => {})} />
       )}
     </section>
   )
@@ -259,25 +307,56 @@ export function CloudMachines() {
   const shell = useShell()
   const [creating, setCreating] = useState(false)
   if (!machine) return <PaneMessage>Cloud machines isn't on any machine here.</PaneMessage>
-  if (overview === undefined) return <PaneMessage>Loading…</PaneMessage>
-  if (!overview?.configured) {
-    return (
-      <div className="cm-page cm-page--empty">
-        <p>A Cubicle API key in Settings → Cloud machines.</p>
-        <Button onClick={() => shell.openSettings('cloud-machines')}>Open Settings</Button>
-      </div>
-    )
-  }
-  const machines = overview.machines.filter((m) => !m.template || m.shown === 'failed' || m.shown === 'template')
+  if (!overview) return <PaneMessage>Loading…</PaneMessage>
   return (
     <div className="cm-page">
-      {overview.problem && <p className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {overview.problem}</p>}
       <div className="cm-page__bar">
-        <Button variant="primary" onClick={() => setCreating(true)}>New</Button>
+        <h2 className="cm-page__title">Cloud machines</h2>
+        {overview.configured ? <Button onClick={() => setCreating(true)}>New…</Button> : <Button onClick={() => shell.openSettings(`${machine.id}#extensions`)}>Open Settings</Button>}
       </div>
-      {machines.length ? <ul className="cm-list">{machines.map((m) => <Row key={m.id} machine={machine} m={m} />)}</ul> : <p className="cm-empty">No cloud machines.</p>}
+      {overview.problem && <p className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {overview.problem}</p>}
+      {!overview.configured && <p className="cm-empty">Needs a Cubicle API key.</p>}
+      {overview.machines.length > 0 && <ul className="cm-list">{overview.machines.map((m) => <Row key={m.id} machine={machine} m={m} />)}</ul>}
+      {overview.configured && !overview.machines.length && <p className="cm-empty">None yet. A thread gets one of its own from New cloud VM, where it starts.</p>}
+      {overview.left && <LeftBehind machine={machine} left={overview.left} />}
       <Templates machine={machine} templates={overview.templates} projects={options?.projects ?? []} />
       {creating && <New machine={machine} onClose={() => setCreating(false)} />}
+    </div>
+  )
+}
+
+/** Settings' "Copied to new cloud VMs": a switch each, with what's there to copy. */
+export function Copies({ target, section }: SettingsComponentProps) {
+  const dispatch = useDispatch()
+  const [error, setError] = useState<string>()
+  /** Changed here, until the section says so too. */
+  const [changed, setChanged] = useState<Record<string, boolean>>({})
+  useEffect(() => setChanged({}), [section.data])
+  const rows = (section.data as { rows?: CopyRow[] } | undefined)?.rows ?? []
+  const set = (key: string, value: boolean) => {
+    setError(undefined)
+    setChanged((v) => ({ ...v, [key]: value }))
+    dispatch('settings.set', { key, value }, { machine: target }).catch((e: Error) => {
+      console.error(`cloud-machines: changing ${key}: ${e.message}`)
+      setChanged((v) => ({ ...v, [key]: !value }))
+      setError(e.message)
+    })
+  }
+  return (
+    <div className="cm-copies">
+      {rows.map((r) => {
+        const on = changed[r.key] ?? r.on
+        return (
+          <div key={r.key} className="cm-copies__row">
+            <div className="cm-row__what">
+              <span className="cm-row__name">{r.title}</span>
+              <span className="cm-row__stands">{r.detail}</span>
+            </div>
+            <Switch label={r.title} checked={on} disabled={r.missing === true && !on} onChange={(value) => set(r.key, value)} />
+          </div>
+        )
+      })}
+      {error && <p className="cm-row__error" role="alert">{error}</p>}
     </div>
   )
 }
@@ -292,37 +371,41 @@ export default defineUiExtension({
   ...about,
   setup(superego) {
     superego.style(STYLES)
-    superego.destination({ id: PAGE, label: 'Cloud machines', icon: <HardDrivesIcon size={14} />, component: CloudMachines, count: Count })
+    superego.destination({ id: PAGE, label: 'Cloud machines', icon: <CloudIcon size={14} />, component: CloudMachines, count: Count })
+    superego.settings(COPIES, Copies)
   },
 })
 
 const STYLES = `
-.cm-page { display: flex; flex-direction: column; gap: var(--superego-space-4); padding: var(--superego-space-4); max-width: 880px; }
-.cm-page--empty { align-items: flex-start; color: var(--superego-muted); }
-.cm-page__bar { display: flex; justify-content: flex-end; }
-.cm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--superego-space-2); }
-.cm-row { display: flex; flex-direction: column; gap: var(--superego-space-2); padding: var(--superego-space-3); border: 1px solid var(--superego-line); border-radius: var(--superego-radius); background: var(--superego-bg); }
-.cm-row__head { display: flex; align-items: baseline; gap: var(--superego-space-2); flex-wrap: wrap; min-width: 0; }
-.cm-row__head > :first-child { align-self: center; }
-.cm-row__name { font-family: var(--superego-mono); font-size: var(--superego-text-mono); color: var(--superego-text); }
-.cm-row__state { font-size: var(--superego-text-sm); color: var(--superego-text); }
-.cm-row__meta, .cm-row__note { font-size: var(--superego-text-sm); color: var(--superego-muted); }
-.cm-row__cost { margin-left: auto; font-size: var(--superego-text-sm); color: var(--superego-muted); font-variant-numeric: tabular-nums; }
-.cm-row__actions { display: flex; align-items: center; gap: var(--superego-space-1); flex-wrap: wrap; }
-.cm-row__delete { margin-left: auto; color: var(--superego-status-error-text); }
-.cm-row__error { margin: 0; font-size: var(--superego-text-sm); color: var(--superego-status-error-text); }
-.cm-row__warning { margin: 0; font-size: var(--superego-text-sm); color: var(--superego-status-blocked-text); display: flex; gap: var(--superego-space-1); align-items: baseline; }
-.cm-steps { list-style: none; margin: 0; padding: 0 0 0 var(--superego-space-4); display: flex; flex-direction: column; gap: var(--superego-space-1); font-size: var(--superego-text-sm); color: var(--superego-muted); }
-.cm-steps__step { display: flex; align-items: center; gap: var(--superego-space-2); }
-.cm-steps__step--running { color: var(--superego-text); }
-.cm-steps__step--failed { color: var(--superego-status-error-text); }
-.cm-section { display: flex; flex-direction: column; gap: var(--superego-space-2); }
-.cm-section__title { margin: 0; font-size: var(--superego-text-sm); font-weight: 600; color: var(--superego-muted); }
-.cm-template { display: flex; align-items: center; gap: var(--superego-space-2); padding: var(--superego-space-1) var(--superego-space-3); }
-.cm-template > button { margin-left: 0; }
-.cm-template > .cm-row__meta { margin-right: auto; }
-.cm-template__name { color: var(--superego-text); }
-.cm-empty { margin: 0; color: var(--superego-muted); }
+.cm-page { box-sizing: border-box; width: 100%; max-width: 820px; margin: 0 auto; padding: var(--superego-space-6); }
+.cm-page__bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--superego-space-3); }
+.cm-page__title { margin: 0; font-size: 18px; font-weight: 600; }
+.cm-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--superego-line); }
+.cm-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto; align-items: center; gap: 2px 10px; padding: 11px 0; border-top: 1px solid var(--superego-line); font-size: var(--superego-text-ui); }
+.cm-list > .cm-row:first-child { border-top: 0; }
+.cm-row__mark { grid-column: 1; align-self: start; display: grid; place-items: center; width: 18px; height: 20px; color: var(--superego-muted); }
+.cm-row__mark--error { color: var(--superego-status-error-text); }
+.cm-row__letters { font-size: var(--superego-text-xs); font-weight: 600; text-transform: uppercase; }
+.cm-row__what { grid-column: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.cm-row__name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--superego-text); }
+.cm-row__name--link { all: unset; box-sizing: border-box; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.cm-row__name--link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.cm-row__name--link:focus-visible { outline: 2px solid var(--superego-focus, var(--superego-accent)); outline-offset: 2px; border-radius: var(--superego-radius-xs); }
+.cm-row__stands { font-size: var(--superego-text-sm); color: var(--superego-muted); }
+.cm-row__cost { grid-column: 3; font-size: var(--superego-text-sm); color: var(--superego-muted); font-variant-numeric: tabular-nums; }
+.cm-row__actions { grid-column: 4; display: flex; align-items: center; gap: var(--superego-space-1); }
+.cm-row__said, .cm-row__job { grid-column: 2 / -1; min-width: 0; }
+.cm-row__job:empty { display: none; }
+.cm-row__error, .cm-row__warning { margin: 4px 0 0; font-size: var(--superego-text-sm); line-height: 1.45; }
+.cm-row__error { color: var(--superego-status-error-text); }
+.cm-row__warning { display: flex; align-items: baseline; gap: var(--superego-space-1); color: var(--superego-status-blocked-text); }
+.cm-row__warning > svg { flex: none; }
+.cm-section { margin-top: 26px; }
+.cm-section__title { margin: 0 0 6px; font-size: var(--superego-text-sm); font-weight: 600; color: var(--superego-muted); }
+.cm-empty { margin: var(--superego-space-3) 0 0; color: var(--superego-muted); }
+.cm-copies__row { display: flex; align-items: center; gap: var(--superego-space-4); padding: 12px 0; border-top: 1px solid var(--superego-line); font-size: var(--superego-text-ui); }
+.cm-copies__row:first-child { border-top: 0; }
+.cm-copies__row > .cm-row__what { flex: 1; }
 .cm-form { display: flex; flex-direction: column; gap: var(--superego-space-3); min-width: min(420px, 80vw); }
 .cm-form__field { display: flex; flex-direction: column; gap: var(--superego-space-1); font-size: var(--superego-text-sm); color: var(--superego-muted); }
 .cm-form__switch { display: flex; align-items: center; gap: var(--superego-space-2); color: var(--superego-text); }

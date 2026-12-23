@@ -15,18 +15,30 @@ export const KEY = {
   idleMinutes: 'cloud-machines.idleMinutes',
   fromSource: 'cloud-machines.superegoFromSource',
   superego: 'cloud-machines.superegoCheckout',
+  copyInstructions: 'cloud-machines.copyInstructions',
+  copySkills: 'cloud-machines.copySkills',
+  copyProfiles: 'cloud-machines.copyProfiles',
+  copyLocal: 'cloud-machines.copyLocalInstructions',
 } as const
 
-/** The project setting: the environment its machines get, and whether its prepared disk may be saved as a template. */
-export const PROJECT_SETTING = 'cloudMachines'
-export type ProjectChoice = { size?: string; environment?: string | null; saveTemplate?: boolean }
+/**
+ * The project's settings, each in its Project settings: what its machines get. `environment`: '' for none; unset, a
+ * thread's first VM asks. `template`: whether the disk after setup may be saved as one.
+ */
+export const PROJECT = { size: 'cloudSize', environment: 'cloudEnvironment', template: 'cloudTemplate' } as const
+/** Where they were, all in one: moved from there. */
+export const OLD_PROJECT_SETTING = 'cloudMachines'
 
 export const ACTIONS = {
   create: 'cloud-machines.create', retry: 'cloud-machines.retry', remove: 'cloud-machines.delete',
   removeLeft: 'cloud-machines.deleteLeftBehind', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
-  rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
+  update: 'cloud-machines.updateSuperego', rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
 } as const
 export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work' } as const
+/** The settings section of what's copied to new machines, and what the window draws of it (`copies`). */
+export const COPIES = 'cloud-machines.copies'
+export type CopyRow = { key: string; title: string; detail: string; on: boolean; missing?: true }
+
 export const VALUE = 'cloud-machines.machines'
 export const PAGE = 'cloud-machines.page'
 
@@ -42,13 +54,13 @@ export const KIND_ICON = 'cloud'
 export type Before = { work: Work | null; fresh: boolean; failed?: string; working: string[]; waiting: string[] }
 
 /** How a machine reads in the list. */
-export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'setup failed' | 'failed' | 'deleting' | 'unknown' | 'template'
+export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'updating' | 'setup failed' | 'failed' | 'deleting' | 'unknown' | 'template'
 
-export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'daemon' | 'resume' | 'add' | 'discard'
+export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'copies' | 'daemon' | 'resume' | 'add' | 'discard'
 export const STEP_WORDS: Record<Step, string> = {
   box: 'Creating the Box', claim: 'Claiming it', tools: 'Installing the basics', superego: 'Installing Superego',
   'base-template': 'Saving the base template', checkout: 'Copying the checkout', setup: 'Running .agents/setup',
-  'project-template': 'Saving the project template', daemon: 'Starting Superego', resume: 'Running .agents/resume',
+  'project-template': 'Saving the project template', copies: 'Copying your own files', daemon: 'Starting Superego', resume: 'Running .agents/resume',
   add: 'Adding it', discard: 'Removing the builder',
 }
 
@@ -88,14 +100,15 @@ export type MachineView = {
 
 export type TemplateView = { snapshot: string; provider: string; kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
 
-export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[]; left?: { box: string; name: string }[] }
+export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[]; left?: { provider: string; box: string; name: string }[] }
 
 export type Options = {
-  projects: { id: string; name: string; environment?: string | null; saveTemplate?: boolean; hasSetup?: boolean }[]
+  projects: { id: string; name: string; size?: string; environment?: string | null; saveTemplate?: boolean }[]
   sizes: { id: string; label: string; dollarsPerHour: number }[]
   environments: string[]
   problem?: string
 }
 
 export const sizeOrder = ['small', 'default', 'large', 'xlarge']
-export const dollars = (n: number) => n < 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(2)}`
+/** What it cost so far, to the cent; less than one is said as that. */
+export const dollars = (n: number) => n > 0 && n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`

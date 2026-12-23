@@ -1,120 +1,177 @@
-// The page in the sidebar's footer, in a window over a fake machine: each machine as it stands with what can be done
-// to it, the templates, New with the template choice said plainly, Delete saying what isn't landed. With CM_LOOK=<dir>, the page's HTML is written there too, to look at in a browser.
+// The page in the sidebar's footer, in a window over fake machines, as a user has it: each machine by its thread's or
+// its own name, how it stands and what it cost, what can be done to it (waking and deleting are the core's), what was
+// left behind, the templates, New; and Settings' rows of what's copied to new VMs. With CM_LOOK=<dir>, each is written
+// there as HTML too, to look at in a browser.
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { fakeMachine, mountUi, type TestWindow } from 'superego/testing'
-import ui from './ui.tsx'
-import { ACTIONS, METHODS, VALUE, type MachineView, type Overview } from './shared.ts'
+import { fakeMachine, mountUi, testThread, type TestWindow } from 'superego/testing'
+import { defineUiExtension } from 'superego/ui'
+import ui, { Copies } from './ui.tsx'
+import { about, ACTIONS, COPIES, KEY, METHODS, VALUE, type MachineView, type Overview } from './shared.ts'
 
 const HOUR = 3600_000
-const steps = (until: number, state: 'running' | 'failed' = 'running') => (['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup'] as const)
-  .slice(0, until + 1).map((step, i) => ({ step, state: i < until ? 'done' as const : state, at: 0, ...(step === 'box' && i < until ? { note: 'from the base template' } : {}) }))
-
+const DAY = 24 * HOUR
+const P = { project: { id: 'p1', name: 'Hamster Farm' }, provider: 'cubicle', size: 'small', steps: [], warnings: [] }
+const VM = { icon: 'cloud', detail: 'Cubicle', noun: 'VM' }
 const MACHINES: MachineView[] = [
-  { id: 'cm-1', provider: 'cubicle', name: 'tenner-k3f2', shown: 'awake', size: 'default', project: { id: 'p1', name: '10er' }, environment: 'tenner', link: 'link-1', steps: [], warnings: [], cost: 0.412, setup: { state: 'ok', at: Date.now() - 3 * HOUR, code: 0 } },
-  { id: 'cm-2', provider: 'cubicle', name: 'superego-9xq1', shown: 'asleep', size: 'small', project: { id: 'p2', name: 'Superego' }, link: 'link-2', owned: true, steps: [], warnings: ['A branch waits to be landed: superego/fix-dates'], cost: 0.087, work: { at: Date.now() - 5 * HOUR, branches: ['superego/fix-dates'], dirty: [] }, workFresh: true },
-  { id: 'cm-3', provider: 'cubicle', name: 'tenner-p0w8', shown: 'setup failed', size: 'small', project: { id: 'p1', name: '10er' }, link: 'link-3', steps: [], warnings: ['.agents/setup exited 1'], cost: 0.021, setup: { state: 'failed', at: Date.now() - HOUR, code: 1 } },
-  { id: 'cm-4', provider: 'cubicle', name: 'gunk-2mtt', shown: 'creating', size: 'small', project: { id: 'p3', name: 'Gunk' }, steps: steps(3), warnings: [], cost: 0.002 },
-  { id: 'cm-5', provider: 'cubicle', name: 'scratch-1a2b', shown: 'failed', size: 'small', steps: steps(3, 'failed'), error: 'Installing Superego failed: exited 1; its log says why', warnings: [], cost: 0.004, retry: 'create' },
-  { id: 'cm-6', provider: 'cubicle', name: 'gunk-7hh2', shown: 'failed', size: 'small', project: { id: 'p3', name: 'Gunk' }, link: 'link-6', owned: true, steps: [], warnings: ['The Box failed: The guest shut down', 'Waking failed: Cubicle has no room for it right now: Retry in a few minutes'], cost: 0.031, retry: 'wake' },
+  { ...P, id: 'cm-1', name: 'Fix the offline earnings', shown: 'awake', owned: true, thread: '12', link: 'link-1', cost: 0.031 },
+  { ...P, id: 'cm-2', name: 'Import a beta save', shown: 'asleep', owned: true, thread: '14', link: 'link-2', cost: 0.07, expiresAt: Date.now() + 11.5 * DAY },
+  { ...P, id: 'cm-3', name: 'beefy', shown: 'setup failed', owned: true, link: 'link-3', cost: 0.412, warnings: ['.agents/setup exited 1'], setup: { state: 'failed', at: Date.now() - HOUR, code: 1 } },
+  { ...P, id: 'cm-4', name: 'Tidy the sprite sheet', shown: 'creating', thread: 'start.9', cost: 0.002, steps: [{ step: 'box', state: 'done', at: 0 }, { step: 'superego', state: 'running', at: 0 }] },
+  { ...P, id: 'cm-5', name: 'scratch', shown: 'failed', cost: 0.004, error: 'Installing Superego failed: exited 1; its log says why', retry: 'create' },
+  { ...P, id: 'cm-6', name: 'spare', shown: 'asleep', owned: true, link: 'link-6', cost: 1.2, expiresAt: Date.now() + 9 * DAY },
 ]
 const OVERVIEW: Overview = {
   configured: true, machines: MACHINES,
-  templates: [{ snapshot: 's-base', provider: 'cubicle', kind: 'base', size: 'small', createdAt: Date.now() - 26 * HOUR, state: 'complete' }, { snapshot: 's-p1', provider: 'cubicle', kind: 'project', project: 'p1', size: 'small', createdAt: Date.now() - 3 * HOUR, state: 'complete' }],
+  templates: [{ snapshot: 's-p1', provider: 'cubicle', kind: 'project', project: 'p1', size: 'small', createdAt: Date.now() - 2.2 * DAY, state: 'complete' }, { snapshot: 's-base', provider: 'cubicle', kind: 'base', size: 'small', createdAt: Date.now() - HOUR, state: 'complete' }],
 }
 const OPTIONS = {
-  projects: [{ id: 'p1', name: '10er', environment: 'tenner', saveTemplate: true }, { id: 'p2', name: 'Superego' }, { id: 'p3', name: 'Gunk' }],
+  projects: [{ id: 'p1', name: 'Hamster Farm', size: 'default', environment: 'farm', saveTemplate: true }, { id: 'p2', name: 'Superego' }],
   sizes: [{ id: 'small', label: 'Small · 2 vCPU, 4 GB', dollarsPerHour: 0.012 }, { id: 'default', label: 'Default · 4 vCPU, 8 GB', dollarsPerHour: 0.024 }],
-  environments: ['tenner', 'superego'],
+  environments: ['farm', 'superego'],
 }
 
 let ui$: TestWindow | undefined
 afterEach(async () => { await ui$?.unmount(); ui$ = undefined })
+const body = () => document.body.textContent ?? ''
+const button = (name: string, at = 0) => [...document.querySelectorAll('button')].filter((b) => (b.getAttribute('aria-label') ?? b.textContent) === name)[at]!
+const press = async (el: Element) => {
+  const { PointerEvent: Pointer, MouseEvent: Mouse } = el.ownerDocument.defaultView as unknown as { PointerEvent: typeof PointerEvent; MouseEvent: typeof MouseEvent }
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) el.dispatchEvent(new (type.startsWith('pointer') ? Pointer : Mouse)(type, { bubbles: true, button: 0 }))
+  await ui$!.settle()
+}
+const pick = async (name: string) => press([...document.querySelectorAll('[role="menuitem"]')].find((x) => x.textContent === name)!)
+const look = async (name: string) => {
+  if (!process.env.CM_LOOK) return
+  await mkdir(process.env.CM_LOOK, { recursive: true })
+  for (const s of document.querySelectorAll('select')) s.querySelector(`option[value="${s.value}"]`)?.setAttribute('selected', '')
+  await writeFile(join(process.env.CM_LOOK, `${name}.html`), document.documentElement.outerHTML)
+}
 
 async function open(overview: Overview = OVERVIEW, more: Parameters<typeof fakeMachine>[0] = {}) {
   const home = fakeMachine({
-    id: 'local', label: 'mac', extensions: ['cloud-machines'], values: { [VALUE]: overview as never },
+    id: 'local', label: 'mac', extensions: ['cloud-machines'], features: ['away', 'places'], values: { [VALUE]: overview as never, jobs: {} },
     methods: {
       [METHODS.options]: () => OPTIONS,
-      [METHODS.log]: ({ kind }) => ({ text: kind === 'setup' ? '==> Installing Ruby and JavaScript dependencies\nBundle complete!\n' : '==> Creating the Box\n' }),
-      [METHODS.work]: ({ id }) => ({ work: MACHINES.find((m) => m.id === id)?.work ?? null, fresh: false, working: [], waiting: ['Pick a date format'] }),
-      [ACTIONS.create]: () => ({ id: 'cm-9', provider: 'cubicle', name: 'x' }), [ACTIONS.remove]: () => null, 'machine.wake': () => null, 'machine.delete': () => null, [ACTIONS.sleep]: () => null,
-      [ACTIONS.retry]: () => null, [ACTIONS.setup]: () => null, [ACTIONS.rebuild]: () => null, [ACTIONS.forget]: () => null,
+      [METHODS.log]: ({ kind }) => ({ text: kind === 'setup' ? '==> Installing dependencies\n' : '==> Creating the Box\n' }),
+      [METHODS.work]: () => ({ work: null, fresh: false, working: ['Pick a date format'], waiting: [] }),
+      ...Object.fromEntries([...Object.values(ACTIONS), 'machine.wake', 'machine.delete'].map((id) => [id, () => null])),
     },
     ...more,
   })
-  ui$ = await mountUi({ extensions: [ui], machines: [home], window: true })
+  const its = MACHINES.filter((m) => m.link).map((m) => fakeMachine({
+    id: m.link!, label: m.name, state: m.shown === 'asleep' ? 'asleep' : 'connected', ...(m.thread ? {} : { colour: 3 }),
+    entry: { owner: 'cloud-machines', kind: VM, ...(m.thread ? { thread: m.thread } : {}) },
+  }))
+  ui$ = await mountUi({ extensions: [ui], machines: [home, ...its], window: true })
   await ui$.window!.click('Cloud machines')
-  return { ui: ui$, home, page: ui$.window! }
+  await ui$.settle()
+  return { home, page: ui$.window! }
 }
+const ran = (home: { calls: { method: string; params?: any }[] }) => home.calls.filter((c) => c.method === 'action.run').map((c) => c.params)
+const rowOf = (name: string) => [...document.querySelectorAll('.cm-row')].find((r) => r.querySelector('.cm-row__name')?.textContent === name)!
 
-it('lists each machine as it stands, with its size, its cost so far as an estimate, and what can be done to it', async () => {
-  const { page, home } = await open()
-  const text = page.text()
-  for (const words of ['tenner-k3f2', 'Awake', '10er · default · tenner', '$0.41 so far (est.)', 'Asleep', 'Setup failed', '.agents/setup exited 1',
-    'Creating', 'Installing Superego', 'Failed', 'Installing Superego failed: exited 1; its log says why', 'Templates', 'Base', 'Rebuild',
-    'A branch waits to be landed: superego/fix-dates', 'The Box failed: The guest shut down', 'Run setup again']) {
-    expect(text).toContain(words)
+it('lists each machine by its thread or its name, how it stands and what it cost, with what can be done to it', async () => {
+  const { home } = await open()
+  const lines = [...document.querySelectorAll('.cm-page > .cm-list > .cm-row')].map((r) => [r.querySelector('.cm-row__name')?.textContent, r.querySelector('.cm-row__stands')?.textContent, r.querySelector('.cm-row__cost')?.textContent, r.querySelector('.superego-button')?.textContent])
+  expect(lines).toEqual([
+    ['Fix the offline earnings', 'Awake · Hamster Farm · Cubicle', '$0.03', 'Sleep'],
+    ['Import a beta save', 'Asleep · Hamster Farm · Cubicle · Deleted by Cubicle in 12 days', '$0.07', 'Wake'],
+    ['beefy', 'Awake, setup failed · Hamster Farm · Cubicle', '$0.41', 'Sleep'],
+    ['Tidy the sprite sheet', 'Installing Superego · Hamster Farm · Cubicle', '<$0.01', ''],
+    ['scratch', 'Failed · Hamster Farm · Cubicle', '<$0.01', 'Retry'],
+    // A kept one is started before that, so it isn't deleted.
+    ['spare', 'Asleep · Hamster Farm · Cubicle', '$1.20', 'Wake'],
+  ])
+  expect(rowOf('beefy').textContent).toContain('.agents/setup exited 1')
+  expect(rowOf('scratch').textContent).toContain('Installing Superego failed: exited 1; its log says why')
+  await look('page')
+  for (const [name, does] of [['Fix the offline earnings', 'Sleep'], ['Import a beta save', 'Wake'], ['scratch', 'Retry']] as const) {
+    await press([...rowOf(name).querySelectorAll('button')].find((b) => b.textContent === does)!)
   }
-  if (process.env.CM_LOOK) {
-    await mkdir(process.env.CM_LOOK, { recursive: true })
-    await writeFile(join(process.env.CM_LOOK, 'page.html'), document.documentElement.outerHTML)
-  }
-  await page.click('Wake')
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: 'machine.wake', params: { id: 'link-2' } } })
-  const retries = [...page.container.querySelectorAll('button')].filter((b) => b.textContent === 'Retry')
-  expect(retries).toHaveLength(2)
-  retries[0]!.click()
-  retries[1]!.click()
-  await ui$!.settle()
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: ACTIONS.retry, params: { id: 'cm-5' } } })
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: 'machine.wake', params: { id: 'link-6' } } })
+  expect(ran(home)).toEqual(expect.arrayContaining([
+    { id: ACTIONS.sleep, params: { id: 'cm-1' } }, { id: 'machine.wake', params: { id: 'link-2' } }, { id: ACTIONS.retry, params: { id: 'cm-5' } },
+  ]))
 })
 
-it('asks before deleting, saying what isn’t landed there', async () => {
-  const { page, home } = await open({ ...OVERVIEW, machines: [MACHINES[1]!] })
-  await page.click('Delete')
-  await ui$!.settle()
-  expect(page.text()).toContain('Delete superego-9xq1?')
-  expect(page.text()).toContain("Asleep; when last checked, 5 h ago, it had 1 unlanded branch (superego/fix-dates). Waiting on you there: Pick a date format. Its Box and disk go; this can't be undone.")
-  if (process.env.CM_LOOK) await writeFile(join(process.env.CM_LOOK, 'delete.html'), document.documentElement.outerHTML)
-  await page.click('button.superego-button--danger, [role="dialog"] button:last-child')
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: 'machine.delete', params: { id: 'link-2', thread: null } } })
+it('deletes and updates only what’s kept; one of a thread’s goes with its thread', async () => {
+  const { home } = await open()
+  const items = async (name: string) => { await press(button(`More for ${name}`)); return [...document.querySelectorAll('[role="menuitem"]')].map((x) => x.textContent) }
+  expect(await items('Fix the offline earnings')).toEqual(['Show log…', 'Run setup again'])
+  await pick('Show log…')
+  expect(body()).toContain('Fix the offline earnings log')
+  await press([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Close')!)
+  expect(await items('beefy')).toEqual(['Show log…', 'Run setup again', 'Update Superego', 'Delete…'])
+  await pick('Delete…')
+  expect(body()).toContain('Delete beefy?')
+  expect(body()).toContain('What isn’t committed is asked about, and its branches come to this computer first. At work or waiting there: Pick a date format.')
+  await look('delete')
+  await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Delete')!)
+  // As it was seen: kept, no thread's.
+  expect(ran(home)).toContainEqual({ id: 'machine.delete', params: { id: 'link-3', thread: null } })
 })
 
-it('makes a new one for a project with its remembered environment, saying plainly what a template holds', async () => {
-  const { page, home } = await open()
-  await page.click('New')
-  await ui$!.settle()
-  const select = page.container.ownerDocument.querySelector('[role="dialog"] select') as HTMLSelectElement
+it('draws how a kept one is being put away with Superego’s own row', async () => {
+  await open(OVERVIEW, { values: { [VALUE]: OVERVIEW as never, jobs: { 'link-3/': { id: 'j', token: 't', what: 'delete', state: 'failed', title: 'Not deleted: main is already a branch here, with other commits', since: 0, choices: [{ id: 'other', label: 'Bring it as main-2', style: 'primary' }] } } } })
+  expect(rowOf('beefy').textContent).toContain('Not deleted: main is already a branch here, with other commits')
+  expect(rowOf('beefy').textContent).toContain('Bring it as main-2')
+})
+
+it('makes a kept one by the name it’s given, with what its project had last, saying plainly what a template holds', async () => {
+  const { home } = await open()
+  await press(button('New…'))
+  expect((button('Create') as HTMLButtonElement).disabled).toBe(true)
+  await ui$!.type('[role="dialog"] input', 'Big One')
+  const select = document.querySelector('[role="dialog"] select') as HTMLSelectElement
   select.value = 'p1'
   select.dispatchEvent(new (select.ownerDocument.defaultView as unknown as { Event: typeof Event }).Event('change', { bubbles: true }))
   await ui$!.settle()
-  const body = () => page.container.ownerDocument.body.textContent ?? ''
-  expect(page.container.ownerDocument.querySelector('[aria-label="Save a template after setup"]')).not.toBeNull()
-  expect(body()).toContain('The template is a copy of the whole disk after .agents/setup: everything it wrote, in the checkout and beyond it')
-  if (process.env.CM_LOOK) {
-    for (const s of document.querySelectorAll('select')) s.querySelector(`option[value="${s.value}"]`)?.setAttribute('selected', '')
-    await writeFile(join(process.env.CM_LOOK, 'new.html'), document.documentElement.outerHTML)
-  }
-  await page.click('Create')
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: ACTIONS.create, params: { size: 'small', project: 'p1', saveTemplate: true, environment: 'tenner' } } })
+  expect(body()).toContain('The template is a copy of the whole disk after .agents/setup: everything it wrote')
+  await look('new')
+  await press(button('Create'))
+  expect(ran(home)).toContainEqual({ id: ACTIONS.create, params: { size: 'default', name: 'big-one', project: 'p1', saveTemplate: true, environment: 'farm' } })
 })
 
-it('says where the key goes before there is one', async () => {
+it('asks before a template is rebuilt or deleted, and before what was left behind is', async () => {
+  const { home } = await open({ ...OVERVIEW, left: [{ provider: 'cubicle', box: 'b-9', name: 'lost-one' }] })
+  expect(rowOf('Hamster Farm').querySelector('.cm-row__stands')?.textContent).toBe('Cubicle · 2 days old')
+  await press(button('Rebuild'))
+  expect(body()).toContain('Rebuild Hamster Farm’s template?')
+  expect(ran(home).some((p) => p.id === ACTIONS.rebuild)).toBe(false)
+  await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Rebuild')!)
+  expect(ran(home)).toContainEqual({ id: ACTIONS.rebuild, params: { project: 'p1' } })
+  await press([...rowOf('lost-one').querySelectorAll('button')].find((b) => b.textContent === 'Delete…')!)
+  await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Delete')!)
+  expect(ran(home)).toContainEqual({ id: ACTIONS.removeLeft, params: { box: 'b-9' } })
+})
+
+it('says what it needs before there’s a key', async () => {
   const { page } = await open({ configured: false, machines: [], templates: [] })
-  expect(page.text()).toContain('A Cubicle API key in Settings → Cloud machines.')
+  expect(page.text()).toContain('Needs a Cubicle API key.')
+  expect(page.text()).toContain('Open Settings')
 })
 
-it('asks before rebuilding or deleting a template', async () => {
-  const { page, home } = await open()
-  await page.click('Rebuild')
-  await ui$!.settle()
-  expect(page.container.ownerDocument.body.textContent).toContain('Rebuild the base template?')
-  expect(home.calls.some((c) => c.params?.id === ACTIONS.rebuild)).toBe(false)
-  const confirm = [...page.container.ownerDocument.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')].find((b) => b.textContent === 'Rebuild') as HTMLButtonElement
-  confirm.click()
-  await ui$!.settle()
-  expect(home.calls).toContainEqual({ method: 'action.run', params: { id: ACTIONS.rebuild, params: {} } })
+it('Settings: a switch for each thing copied, off, with what’s there; nothing there can’t be turned on', async () => {
+  const rows = [
+    { key: KEY.copyInstructions, title: 'Global instructions', detail: '~/.agents/AGENTS.md', on: false },
+    { key: KEY.copySkills, title: 'Skills', detail: '64 in ~/.agents/skills; 4 linked from elsewhere stay here', on: true },
+    { key: KEY.copyProfiles, title: 'Profiles', detail: 'lead, quick, review', on: false },
+    { key: KEY.copyLocal, title: 'This computer’s instructions', detail: 'No ~/.agents/AGENTS.local.md', on: false, missing: true },
+  ]
+  const home = fakeMachine({ id: 'local', label: 'mac', extensions: ['cloud-machines'], methods: { 'settings.set': () => null } })
+  // Settings gives its component the section: drawn here in a pane of the test's own.
+  const section = { id: COPIES, title: 'Copied to new cloud VMs', order: 71, settings: [], data: { rows } as never }
+  const probe = defineUiExtension({ name: 'probe', version: '1.0.0', api: about.api, title: 'Probe', description: 'x', setup(superego) { superego.pane('probe', { title: 'Probe', component: () => <Copies target="local" section={section} /> }) } })
+  ui$ = await mountUi({ extensions: [ui, probe], machines: [home] })
+  await ui$.render({ pane: { kind: 'probe', params: {} }, thread: testThread({ id: 't1' }) })
+  await ui$.settle()
+  const switches = [...document.querySelectorAll('[role="switch"]')]
+  expect(switches.map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked'), s.hasAttribute('data-disabled') || (s as HTMLButtonElement).disabled])).toEqual([
+    ['Global instructions', 'false', false], ['Skills', 'true', false], ['Profiles', 'false', false], ['This computer’s instructions', 'false', true],
+  ])
+  await look('settings')
+  await press(switches[0]!)
+  expect(ran(home)).toContainEqual({ id: 'settings.set', params: { key: KEY.copyInstructions, value: true } })
+  expect(document.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true')
 })
