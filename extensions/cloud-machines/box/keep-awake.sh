@@ -2,13 +2,14 @@
 # Keeps a Box awake while Superego's agents work there: a command running through the provider's API counts as
 # activity, which an agent's own work and traffic don't. Ends once no thread here has been working for <quiet>
 # seconds, so the Box can sleep. Started (and started again) from the user's daemon; needs nothing of theirs here.
-# Args: quiet seconds, seconds between looks.
+# Args: quiet seconds, seconds between looks, seconds Superego there has to answer (20).
 set -uo pipefail
 exec 2>&1
-quiet=${1:-90} every=${2:-15}
+quiet=${1:-90} every=${2:-15} answer=${3:-20}
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"
 working() {
-  { superego threads --json; superego threads --snoozed --json; } 2> /dev/null | python3 -c '
+  # A daemon that doesn't answer counts as nothing working: it can't keep the Box awake for hours.
+  { timeout "$answer" superego threads --json; timeout "$answer" superego threads --snoozed --json; } 2> /dev/null | python3 -c '
 import json, sys
 text, at, n = sys.stdin.read(), 0, 0
 decoder = json.JSONDecoder()

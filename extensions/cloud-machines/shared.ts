@@ -20,7 +20,7 @@ export type ProjectChoice = { environment?: string | null; saveTemplate?: boolea
 export const ACTIONS = {
   create: 'cloud-machines.create', retry: 'cloud-machines.retry', remove: 'cloud-machines.delete',
   wake: 'cloud-machines.wake', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
-  rebuild: 'cloud-machines.rebuild', dismiss: 'cloud-machines.dismiss',
+  rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
 } as const
 export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work' } as const
 export const VALUE = 'cloud-machines.machines'
@@ -30,8 +30,11 @@ export const PAGE = 'cloud-machines.page'
 export const LABEL = 'superego-cloud-machines'
 export const RECORD_LABEL = 'superego-cloud-machine'
 
+/** What Delete's dialog says of a machine: what isn't landed (and whether that's as of now), what works there now. */
+export type Before = { work: Work | null; fresh: boolean; failed?: string; working: string[]; waiting: string[] }
+
 /** How a machine reads in the list. */
-export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'setup failed' | 'failed' | 'deleting' | 'template'
+export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'setup failed' | 'failed' | 'deleting' | 'unknown' | 'template'
 
 export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'daemon' | 'resume' | 'discard'
 export const STEP_WORDS: Record<Step, string> = {
@@ -44,7 +47,7 @@ export const STEP_WORDS: Record<Step, string> = {
 export type StepLog = { step: Step; state: 'running' | 'done' | 'failed' | 'skipped'; at: number; note?: string }
 
 /** What a checkout there has that isn't landed, as last looked at. */
-export type Work = { at: number; branches: string[]; dirty: string[] }
+export type Work = { at: number; branches: string[]; dirty: string[]; sessions?: number }
 
 /** A cloud machine as the window gets it. */
 export type MachineView = {
@@ -65,9 +68,12 @@ export type MachineView = {
   work?: Work
   expiresAt?: number | null
   template?: boolean
+  retry?: 'create' | 'wake'
+  /** Whether `work` was read since it last slept. */
+  workFresh?: boolean
 }
 
-export type TemplateView = { kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
+export type TemplateView = { snapshot: string; kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
 
 export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[] }
 

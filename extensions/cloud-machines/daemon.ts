@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { bool, defineAction, defineDaemonExtension, obj, opt, RpcError, str, type DaemonApi, type Json } from 'superego'
 import { cubicle, SIZES, type CubicleOptions } from './cubicle.ts'
 import { createEngine, EMPTY, TIMING, type Engine, type Host, type Kept, type Timing } from './engine.ts'
-import { git as realGit, type Git } from './local.ts'
+import { git as realGit, pinHostKey, type Git } from './local.ts'
 import type { Provider } from './provider.ts'
 import { about, ACTIONS, KEY, METHODS, PROJECT_SETTING, VALUE, type Options, type Overview, type ProjectChoice } from './shared.ts'
 
@@ -23,6 +23,8 @@ export type CloudOptions = {
   provider?: (key: string) => Provider
   host?: Partial<Host>
   git?: Git
+  /** The known_hosts the gateway's key is pinned in: the user's unless given (a test's own). */
+  knownHosts?: string
   timing?: Partial<Timing>
   /** Told the engine once it's made (a test's handle on it). */
   engine?: (engine: Engine) => void
@@ -97,6 +99,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
       read: (id, kind) => readFile(logPath(id, kind), 'utf8').catch(() => ''),
       drop: (id) => rm(logDir(id), { recursive: true, force: true }),
     },
+    pinHostKey: (host, key) => pinHostKey(host, key, ...(options.knownHosts ? [options.knownHosts] : [])),
     idleSeconds: () => Math.max(60, Math.round((superego.settings.get<number>(KEY.idleMinutes) ?? 5) * 60)),
     superegoCheckout: () => expand(superego.settings.get<string>(KEY.superego) || '~/dev/superego'),
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
@@ -167,6 +170,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   })
   act(ACTIONS.sleep, 'Put a cloud machine to sleep', obj({ id: str() }), ({ id }) => engine.sleep(id))
   act(ACTIONS.setup, 'Run .agents/setup again', obj({ id: str() }), ({ id }) => engine.rerunSetup(id))
+  act(ACTIONS.forget, 'Delete a cloud template', obj({ snapshot: str() }), ({ snapshot }) => engine.forgetTemplate(snapshot))
   act(ACTIONS.rebuild, 'Rebuild a cloud template', obj({ project: opt(str()) }), async ({ project }) => {
     const choice = project ? choiceOf((await superego.projects.get(project)).settings) : {}
     return engine.rebuild(project, choice)

@@ -45,16 +45,19 @@ export const sameFamily = (a: Pick<Template, 'kind' | 'project'>, b: Pick<Templa
 export async function makeRoom(provider: Provider, templates: Template[], next: Pick<Template, 'kind' | 'project' | 'superego'>): Promise<{ templates: Template[]; room: true } | { templates: Template[]; room: false; why: string }> {
   const { snapshots: limit } = await provider.limits()
   if (limit === null) return { templates, room: true }
-  let left = [...templates]
   let count = (await provider.snapshots()).length
   const ours = new Set(templates.map((t) => t.snapshot))
   const candidates = [
     ...templates.filter((t) => sameFamily(t, next)),
     ...templates.filter((t) => t.kind === 'base' && !sameFamily(t, next) && t.superego !== next.superego),
-  ].sort((a, b) => a.createdAt - b.createdAt)
-  for (const t of candidates) {
-    if (count < limit) break
-    if (!ours.has(t.snapshot)) continue
+  ].filter((t) => ours.has(t.snapshot)).sort((a, b) => a.createdAt - b.createdAt)
+  // Nothing goes unless what may go makes room: never a template deleted for nothing.
+  const needed = count - limit + 1
+  if (needed > candidates.length) {
+    return { templates, room: false, why: `${limit} snapshots are saved already, ${candidates.length ? 'too few of them ones' : 'none of them one'} this would replace` }
+  }
+  let left = [...templates]
+  for (const t of candidates.slice(0, Math.max(0, needed))) {
     await provider.snapshotRemove(t.snapshot)
     left = left.filter((x) => x.snapshot !== t.snapshot)
     count--

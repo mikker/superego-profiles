@@ -1,153 +1,13 @@
 // cloud-machines against a real daemon, a stand-in for Cubicle's API (fake-cubicle.ts, whose Boxes are folders here
 // and whose commands run for real in them, but for installing packages and Superego) and a stand-in for the machines
-// list (the links it adds, enables and disables; the threads a machine shows). Creation step by step, setup and its
-// failure, templates, retry and delete, sleep and wake, finished lanes, daemon restarts, and where the key goes.
-import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+// list (test-world.ts). Creation step by step, setup and its failure, templates, retry and delete, sleep and wake,
+// finished lanes, daemon restarts, and where the key goes.
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { afterEach, expect, it, vi } from 'vitest'
-import { testDaemon, testThread, type TestDaemon } from 'superego/testing'
-import type { MachineEntry, ThreadInfo } from 'superego'
-import { cloudMachinesExtension } from './daemon.ts'
-import type { Engine, Host } from './engine.ts'
-import { fakeCubicle, type FakeCubicle } from './fake-cubicle.ts'
-import { ACTIONS, KEY, LABEL, VALUE, type MachineView, type Overview } from './shared.ts'
-
-const sh = promisify(execFile)
-const API_KEY = 'cbk_live_do-not-leak_0123456789'
-const MASTER_KEY = 'rails-master-key-from-the-environment'
-
-const git = (dir: string, ...args: string[]) => sh('git', ['-C', dir, '-c', 'user.name=Mikkel', '-c', 'user.email=m@example.com', ...args])
-
-/** A repository with one commit of `files`, on main. */
-async function repo(files: Record<string, string>, executable: string[] = []) {
-  const dir = await mkdtemp(join(tmpdir(), 'cm-repo-'))
-  await git(dir, 'init', '-q', '-b', 'main')
-  for (const [name, text] of Object.entries(files)) {
-    await mkdir(join(dir, name, '..'), { recursive: true })
-    await writeFile(join(dir, name), text)
-    if (executable.includes(name)) await chmod(join(dir, name), 0o755)
-  }
-  await git(dir, 'add', '.')
-  await git(dir, 'commit', '-qm', 'first')
-  await git(dir, 'config', 'user.name', 'Mikkel')
-  await git(dir, 'config', 'user.email', 'm@example.com')
-  return dir
-}
-
-const SETUP = `#!/usr/bin/env bash
-set -euo pipefail
-echo "==> Writing the injected Rails master key"
-mkdir -p config
-printf '%s\\n' "$RAILS_MASTER_KEY" > config/master.key
-echo "setup ran $(date +%s%N)" >> "$HOME/setup.runs"
-echo "cloud=$SUPEREGO_CLOUD"
-`
-
-let snoozedWorking = false
-
-/** The machines list, as far as this extension uses it: links added, enabled and disabled; threads shown. */
-function fakeHost() {
-  const links = new Map<string, { target: string; label: string; enabled: boolean }>()
-  const listeners = new Map<string, (threads: ThreadInfo[] | null) => void>()
-  const calls: { method: string; link: string; params: unknown }[] = []
-  const host: Partial<Host> = {
-    add: async (target, label) => { const id = `link-${links.size + 1}`; links.set(id, { target, label, enabled: true }); return id },
-    update: async (link, enabled) => { const l = links.get(link); if (!l) throw new Error(`no machine ${link}`); l.enabled = enabled; calls.push({ method: enabled ? 'enable' : 'disable', link, params: null }) },
-    remove: async (link) => { links.delete(link); listeners.delete(link) },
-    entry: (link) => {
-      const l = links.get(link)
-      return l ? { id: link, label: l.label, state: l.enabled ? 'connected' : 'disabled' } as MachineEntry : undefined
-    },
-    watch: (link, listener) => { listeners.set(link, listener); return () => listeners.delete(link) },
-    call: async (link, method, params) => {
-      calls.push({ method, link, params })
-      return method === 'thread.list' ? (snoozedWorking ? [testThread({ id: 's1', status: { state: 'working' } })] : []) : null
-    },
-    gitUrl: (box, dir) => join(box.home, dir),
-  }
-  return { host, links, calls, show: (link: string, threads: ThreadInfo[] | null) => listeners.get(link)?.(threads) }
-}
-
-type World = Awaited<ReturnType<typeof world>>
-const worlds: { close(): Promise<void> }[] = []
-afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
-
-async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number } = {}) {
-  const fake = await fakeCubicle({
-    key: API_KEY, environments: { app: { RAILS_MASTER_KEY: MASTER_KEY } }, env: { CLOUD_MACHINES_NO_SYSTEMD: '1' },
-    ...(options.maxSnapshots !== undefined ? { maxSnapshots: options.maxSnapshots } : {}),
-    scripts: {
-      // What sudo and the network would do there, done here as far as the rest needs it.
-      'install-base.sh': async (box, _args, say) => {
-        await mkdir(join(box.home, 'dev', 'superego'), { recursive: true })
-        await git(join(box.home, 'dev', 'superego'), 'init', '-q', '-b', 'main')
-        await git(join(box.home, 'dev', 'superego'), 'config', 'receive.denyCurrentBranch', 'updateInstead')
-        say('==> Base ready\n')
-        return 0
-      },
-      'install-superego.sh': async (box, _args, say) => {
-        const { stdout } = await git(join(box.home, 'dev', 'superego'), 'rev-parse', 'HEAD')
-        await writeFile(join(box.home, 'superego.installed'), stdout)
-        say(`==> Superego ${stdout.slice(0, 7)} installed\n`)
-        return 0
-      },
-      'activate.sh': async (box) => { await writeFile(join(box.home, 'daemon.installed'), 'yes'); return 0 },
-      ...options.scripts,
-    },
-  })
-  const superegoRepo = await repo({ 'package.json': '{"packageManager": "pnpm@12.14.0"}' })
-  const app = await repo({ 'README.md': '# app', '.agents/setup': SETUP, '.agents/resume': '#!/usr/bin/env bash\necho resumed\n', '.gitignore': 'config/master.key\n' }, ['.agents/setup', '.agents/resume'])
-  const machines = fakeHost()
-  const handle: { engine?: Engine } = {}
-  const extension = cloudMachinesExtension({
-    cubicle: { base: fake.base, pollMs: 10, homeOf: fake.homeOf },
-    host: machines.host,
-    timing: { tickMs: 60, pollMs: 20, connectMs: 3_000, graceMs: options.graceMs ?? 60_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
-    engine: (e) => { handle.engine = e },
-  })
-  const daemon = await testDaemon({ extensions: [extension] })
-  await daemon.setSecret(KEY.apiKey, API_KEY)
-  await daemon.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
-  const project = await daemon.dispatch<{ id: string }>('project.create', { path: app, name: 'Acme App' })
-  const overview = await daemon.watch<Overview>(VALUE)
-  const w = {
-    fake, daemon, machines, app, superegoRepo, project, overview, handle,
-    engine: () => handle.engine!,
-    machine: (id: string) => overview.value?.machines.find((m) => m.id === id),
-    until: (id: string, check: (m: MachineView) => boolean, what: string, timeout = 15_000) =>
-      overview.until((o) => { const m = o?.machines.find((x) => x.id === id); return Boolean(m && check(m)) }, what, timeout).then((o) => o.machines.find((x) => x.id === id)!),
-    create: (params: Record<string, unknown> = {}) => daemon.dispatch<{ id: string; name: string }>(ACTIONS.create, { size: 'small', project: project.id, environment: 'app', ...params }),
-    rec: (id: string) => handle.engine!.kept().machines.find((m) => m.id === id)!,
-    async close() {
-      await daemon.close()
-      await fake.close()
-      await rm(superegoRepo, { recursive: true, force: true })
-      await rm(app, { recursive: true, force: true })
-    },
-  }
-  worlds.push(w)
-  return w
-}
-
-const working = (id: string, extra: Partial<ThreadInfo> = {}) => testThread({ id, title: id, status: { state: 'working' }, ...extra })
-const idle = (id: string, extra: Partial<ThreadInfo> = {}) => testThread({ id, title: id, status: { state: 'idle' }, ...extra })
-
-async function everythingSaid(w: World) {
-  const files: string[] = []
-  const walk = async (dir: string) => {
-    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      const path = join(dir, entry.name)
-      if (entry.isDirectory()) await walk(path)
-      else if (!entry.name.startsWith('secrets')) files.push(await readFile(path, 'utf8').catch(() => ''))
-    }
-  }
-  await walk(join(w.daemon.dataDir, 'extensions', 'cloud-machines'))
-  const requests = w.fake.seen.map(({ auth: _, ...rest }) => JSON.stringify(rest))
-  return [...files, ...requests, JSON.stringify(w.overview.seen), JSON.stringify([...w.fake.commands.values()].map((c) => c.argv))].join('\n')
-}
+import { expect, it, vi } from 'vitest'
+import { testThread } from 'superego/testing'
+import { ACTIONS, LABEL } from './shared.ts'
+import { API_KEY, everythingSaid, flags, git, idle, MASTER_KEY, SETUP, sh, working, world } from './test-world.ts'
 
 it('makes a machine for a project: a labelled Box, Superego and the checkout pushed, setup run with the environment, the project joined; the key nowhere else', async () => {
   const said = vi.spyOn(console, 'error')
@@ -357,9 +217,9 @@ it('keeps a Box awake while its agents work, never sleeps it while one works or 
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/waits on you/)
   // A snoozed thread working (out of the list the watch follows): asked for apart, and it holds the machine up too.
   w.machines.show(link, [idle('t1')])
-  snoozedWorking = true
+  flags.snoozedWorking = true
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/a snoozed thread there is working/)
-  snoozedWorking = false
+  flags.snoozedWorking = false
   // Answered and done: it sleeps, the machine disabled first so Superego's reconnect doesn't wake it, its work noted.
   const asleep = await w.until(id, (m) => m.shown === 'asleep', 'asleep', 10_000)
   expect(w.machines.links.get(link)!.enabled).toBe(false)

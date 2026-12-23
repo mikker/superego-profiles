@@ -10,16 +10,16 @@ import {
 } from 'superego/ui'
 import {
   about, ACTIONS, dollars, METHODS, PAGE, STEP_WORDS, VALUE,
-  type MachineView, type Options, type Overview, type Shown, type TemplateView, type Work,
+  type Before, type MachineView, type Options, type Overview, type Shown, type TemplateView,
 } from './shared.ts'
 
 const SHAPES: Record<Shown, GlyphShape> = {
   creating: 'working', 'setting up': 'working', waking: 'working', deleting: 'working', template: 'working',
-  awake: 'done', asleep: 'idle', 'setup failed': 'error', failed: 'error',
+  awake: 'done', asleep: 'idle', 'setup failed': 'error', failed: 'error', unknown: 'offline',
 }
 const WORDS: Record<Shown, string> = {
   creating: 'Creating', 'setting up': 'Setting up', waking: 'Waking', deleting: 'Deleting', template: 'Building template',
-  awake: 'Awake', asleep: 'Asleep', 'setup failed': 'Setup failed', failed: 'Failed',
+  awake: 'Awake', asleep: 'Asleep', 'setup failed': 'Setup failed', failed: 'Failed', unknown: 'Unknown',
 }
 
 /** The machine whose daemon makes them: this computer's, else the first that runs the extension. */
@@ -69,27 +69,40 @@ function Log({ machine, m, onClose }: { machine: MachineEntry; m: MachineView; o
   )
 }
 
-function workWords(work: Work | null | undefined) {
-  if (!work) return undefined
+function workWords(before: Before | undefined, asleep: boolean) {
+  if (!before) return 'Looking at what isn’t landed there…'
+  const said: string[] = []
+  const { work } = before
+  const branches = work?.branches ?? []
+  const dirty = work?.dirty ?? []
   const parts = [
-    work.branches.length ? `${work.branches.length} unlanded branch${work.branches.length === 1 ? '' : 'es'} (${work.branches.slice(0, 3).join(', ')}${work.branches.length > 3 ? ', …' : ''})` : '',
-    work.dirty.length ? `uncommitted changes in ${work.dirty.length} worktree${work.dirty.length === 1 ? '' : 's'}` : '',
+    branches.length ? `${branches.length} unlanded branch${branches.length === 1 ? '' : 'es'} (${branches.slice(0, 3).join(', ')}${branches.length > 3 ? ', …' : ''})` : '',
+    dirty.length ? `uncommitted changes in ${dirty.length} worktree${dirty.length === 1 ? '' : 's'}` : '',
   ].filter(Boolean)
-  return parts.length ? `It has ${parts.join(' and ')}, as of ${ago(work.at)}.` : undefined
+  if (before.failed) said.push(`Couldn't check what isn't landed: ${before.failed}.`)
+  if (work && before.fresh) { if (parts.length) said.push(`It has ${parts.join(' and ')}.`) }
+  else if (work) said.push(`${asleep ? 'Asleep; when' : 'When'} last checked, ${ago(work.at)}, it had ${parts.length ? parts.join(' and ') : 'nothing unlanded'}.`)
+  else if (!before.failed) said.push(`What isn't landed there was never checked.`)
+  if (before.working.length) said.push(`Working there: ${before.working.join(', ')}.`)
+  if (before.waiting.length) said.push(`Waiting on you there: ${before.waiting.join(', ')}.`)
+  return said.join(' ')
 }
 
 function Delete({ machine, m, onClose }: { machine: MachineEntry; m: MachineView; onClose(): void }) {
   const dispatch = useDispatch()
-  const [work, setWork] = useState<Work | null | undefined>(m.work)
+  const [before, setBefore] = useState<Before>()
   useEffect(() => {
     let live = true
-    call(machine.id, METHODS.work, { id: m.id }).then((w) => { if (live) setWork(w as Work | null) }, () => {})
+    call(machine.id, METHODS.work, { id: m.id }).then(
+      (b) => { if (live) setBefore(b as Before) },
+      (error: Error) => { if (live) setBefore({ work: m.work ?? null, fresh: false, failed: error.message, working: [], waiting: [] }) },
+    )
     return () => { live = false }
   }, [machine.id, m.id])
-  const unlanded = workWords(work)
+  const words = workWords(before, m.shown === 'asleep')
   return (
     <ConfirmDialog title={`Delete ${m.name}?`} tone="danger" confirmLabel="Delete"
-      description={`${unlanded ? `${unlanded} ` : ''}Its Box and disk go; this can't be undone.`}
+      description={`${words ? `${words} ` : ''}Its Box and disk go; this can't be undone.`}
       onConfirm={() => dispatch(ACTIONS.remove, { id: m.id }, { machine: machine.id }).then(() => {})} onClose={onClose} />
   )
 }
@@ -123,12 +136,14 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
       {m.warnings.map((w) => <p key={w} className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {w}</p>)}
       {error && <p className="cm-row__error superego-selectable">{error}</p>}
       <div className="cm-row__actions">
-        {m.shown === 'failed' && !m.template && <Button variant="primary" onClick={() => void act(ACTIONS.retry, { id: m.id }).catch(() => {})}>Retry</Button>}
+        {m.retry && !m.template && (
+          <Button variant="primary" onClick={() => void act(m.retry === 'wake' ? ACTIONS.wake : ACTIONS.retry, { id: m.id }).catch(() => {})}>Retry</Button>
+        )}
         {m.shown === 'asleep' && <Button onClick={() => void act(ACTIONS.wake, { id: m.id }).catch(() => {})}>Wake</Button>}
         {(m.shown === 'awake' || m.shown === 'setup failed') && <Button onClick={() => void act(ACTIONS.sleep, { id: m.id }).catch(() => {})}>Sleep</Button>}
         <Button variant="ghost" onClick={() => setOpen('log')}>{m.setup ? 'Setup log' : 'Log'}</Button>
         {m.project && !busy && (m.shown === 'awake' || m.shown === 'asleep' || m.shown === 'setup failed') && (
-          <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>Run setup again</Button>
+          <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>{m.shown === 'asleep' ? 'Wake and run setup' : 'Run setup again'}</Button>
         )}
         {m.shown !== 'deleting' && <Button variant="ghost" className="cm-row__delete" onClick={() => setOpen('delete')}>Delete</Button>}
       </div>
@@ -191,8 +206,9 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
             </div>
             {template && (
               <p className="cm-form__note">
-                The template is a copy of the disk after <code>.agents/setup</code>, with everything it wrote into the checkout:
-                a <code>config/master.key</code> or <code>.env</code> it made is in it, and in every machine made from it.
+                The template is a copy of the whole disk after <code>.agents/setup</code>: everything it wrote, in the checkout
+                and beyond it (a <code>config/master.key</code>, <code>.env</code>, <code>~/.npmrc</code> or <code>~/.netrc</code>),
+                is in it, in every machine made from it, and in reach of anyone in your Cubicle organization.
               </p>
             )}
           </div>
@@ -205,23 +221,33 @@ function New({ machine, onClose }: { machine: MachineEntry; onClose(): void }) {
 
 function Templates({ machine, templates, projects }: { machine: MachineEntry; templates: TemplateView[]; projects: Options['projects'] }) {
   const { act, error } = useAct(machine)
+  const [asking, setAsking] = useState<{ t: TemplateView; what: 'rebuild' | 'delete' }>()
   if (!templates.length) return null
+  const nameOf = (t: TemplateView) => t.kind === 'base' ? 'the base template' : `${projects.find((p) => p.id === t.project)?.name ?? t.project}’s template`
   return (
     <section className="cm-section">
       <h3 className="cm-section__title">Templates</h3>
       <ul className="cm-list">
-        {templates.map((t) => {
-          const project = projects.find((p) => p.id === t.project)
-          return (
-            <li key={`${t.kind}-${t.project ?? ''}-${t.createdAt}`} className="cm-template">
-              <span className="cm-template__name">{t.kind === 'base' ? 'Base' : project?.name ?? t.project}</span>
-              <span className="cm-row__meta">{t.size} · {ago(t.createdAt)}</span>
-              <Button variant="ghost" onClick={() => void act(ACTIONS.rebuild, t.project ? { project: t.project } : {}).catch(() => {})}>Rebuild</Button>
-            </li>
-          )
-        })}
+        {templates.map((t) => (
+          <li key={t.snapshot} className="cm-template">
+            <span className="cm-template__name">{t.kind === 'base' ? 'Base' : projects.find((p) => p.id === t.project)?.name ?? t.project}</span>
+            <span className="cm-row__meta">{t.size} · {ago(t.createdAt)}</span>
+            <Button variant="ghost" onClick={() => setAsking({ t, what: 'rebuild' })}>Rebuild</Button>
+            <Button variant="ghost" className="cm-row__delete" onClick={() => setAsking({ t, what: 'delete' })}>Delete</Button>
+          </li>
+        ))}
       </ul>
       {error && <p className="cm-row__error">{error}</p>}
+      {asking?.what === 'rebuild' && (
+        <ConfirmDialog title={`Rebuild ${nameOf(asking.t)}?`} confirmLabel="Rebuild" onClose={() => setAsking(undefined)}
+          description="A small Box makes it again from scratch, then goes. This one is replaced once the new one is saved."
+          onConfirm={() => act(ACTIONS.rebuild, asking.t.project ? { project: asking.t.project } : {}).then(() => {})} />
+      )}
+      {asking?.what === 'delete' && (
+        <ConfirmDialog title={`Delete ${nameOf(asking.t)}?`} tone="danger" confirmLabel="Delete" onClose={() => setAsking(undefined)}
+          description="New machines start without it until one is saved again."
+          onConfirm={() => act(ACTIONS.forget, { snapshot: asking.t.snapshot }).then(() => {})} />
+      )}
     </section>
   )
 }
@@ -245,6 +271,7 @@ export function CloudMachines() {
   const machines = overview.machines.filter((m) => !m.template || m.shown === 'failed' || m.shown === 'template')
   return (
     <div className="cm-page">
+      {overview.problem && <p className="cm-row__warning superego-selectable"><WarningIcon size={12} aria-hidden /> {overview.problem}</p>}
       <div className="cm-page__bar">
         <Button variant="primary" onClick={() => setCreating(true)}>New</Button>
       </div>
@@ -301,7 +328,8 @@ const STYLES = `
 .cm-section { display: flex; flex-direction: column; gap: var(--superego-space-2); }
 .cm-section__title { margin: 0; font-size: var(--superego-text-sm); font-weight: 600; color: var(--superego-muted); }
 .cm-template { display: flex; align-items: center; gap: var(--superego-space-2); padding: var(--superego-space-1) var(--superego-space-3); }
-.cm-template > button { margin-left: auto; }
+.cm-template > button { margin-left: 0; }
+.cm-template > .cm-row__meta { margin-right: auto; }
 .cm-template__name { color: var(--superego-text); }
 .cm-empty { margin: 0; color: var(--superego-muted); }
 .cm-form { display: flex; flex-direction: column; gap: var(--superego-space-3); min-width: min(420px, 80vw); }

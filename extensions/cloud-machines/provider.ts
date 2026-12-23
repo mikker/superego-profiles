@@ -55,7 +55,12 @@ export interface Provider {
   /** What this account may have at once: snapshots saved (null: no limit). */
   limits(): Promise<{ snapshots: number | null; sizes: string[] }>
   environments(): Promise<string[]>
+  /** The ssh gateway's host and its public key (`ssh-ed25519 AAAA…`), to pin before the first connection; null if not said. */
+  hostKey(): Promise<{ host: string; publicKey: string } | null>
+  /** Made (or, with the same key, the one made before), as it is now: perhaps still starting. Wait with `running`. */
   create(box: NewBox): Promise<Box>
+  /** Once it runs; a Box that failed throws with the provider's reason, one still starting after a while too. */
+  running(id: string): Promise<Box>
   /** null when it's gone. */
   get(id: string): Promise<Box | null>
   /** The Boxes carrying every one of `labels`. */

@@ -1,9 +1,14 @@
 // A stand-in for Cubicle's HTTP API on localhost, after its OpenAPI document (cubicle.sh/docs/openapi.json): Boxes
 // (labels, idempotent creates, start, pause, delete, the idle timer), commands (waited or streamed, cancelled, ended
 // by a pause), snapshots (the disk only) and environments, with its error shapes. A Box is a folder here, its home:
-// commands run for real in it (HOME set to it, the environment's variables given), unless a test says what a script
-// does instead (`scripts`, by its name: what installs packages with sudo never runs here). Every request is kept
-// (`seen`), its Authorization header too, so a test can say where the key went and where it didn't.
+// commands run for real in it, with as little as Cubicle gives (HOME, USER, LANG, a plain PATH, the environment's
+// variables: no login session, no XDG_RUNTIME_DIR), unless a test says what a script does instead (`scripts`, by its
+// name: what installs packages with sudo never runs here). Every request is kept (`seen`), its Authorization header
+// too, so a test can say where the key went and where it didn't.
+//
+// Not flattering: a Box takes a while to start (`createMs`, answering 202 past `waitMs`), may end `failed`; a
+// snapshot is pending a while, and the Box is `409 box_busy` meanwhile; a reused Idempotency-Key with another body is
+// `409 idempotency_conflict`; `fault()` makes the next call to a route fail as Cubicle can (`503 capacity`).
 import { spawn, type ChildProcess } from 'node:child_process'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -16,6 +21,7 @@ type State = 'creating' | 'starting' | 'running' | 'pausing' | 'paused' | 'delet
 export type FakeBox = {
   id: string; name: string; size: string; state: State; labels: Record<string, string>; environment: string | null
   pauseOnIdleSeconds: number | null; expiresAt: string | null; sourceSnapshotId: string | null; home: string; createdAt: string
+  failure?: string | null
 }
 type FakeCommand = {
   id: string; box: string; argv: string[]; state: 'pending' | 'running' | 'complete' | 'timeout' | 'cancelled' | 'failed'
@@ -33,9 +39,19 @@ export type FakeOptions = {
   maxSnapshots?: number | null
   sizes?: string[]
   scripts?: Record<string, Script>
-  /** Every command's variables besides the environment's (`CLOUD_MACHINES_NO_SYSTEMD`: no user systemd here). */
+  /** Every command's variables besides the environment's. */
   env?: Record<string, string>
+  /** How long a new Box takes to run, and a snapshot to complete (ms). */
+  createMs?: number
+  snapshotMs?: number
+  /** How long a `wait: true` request waits before answering 202 (Cubicle: 60 s). */
+  waitMs?: number
 }
+
+export type Fault = { route: 'create' | 'start' | 'pause' | 'delete' | 'snapshot' | 'command'; status: number; code: string; reason?: string; message?: string }
+
+/** The gateway's key, as /v1/me says it. */
+export const HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeCubicleGatewayKeyForTests0000000000000'
 
 let n = 0
 const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
@@ -65,6 +81,32 @@ export async function fakeCubicle(options: FakeOptions) {
   const snapshots = new Map<string, FakeSnapshot>()
   const keys = new Map<string, string>()
   const making = new Map<string, Promise<FakeBox>>()
+  const bodies = new Map<string, string>()
+  const faults: Fault[] = []
+  const busy = new Set<string>()
+  let failNextCreate: string | undefined
+  const createMs = options.createMs ?? 0
+  const snapshotMs = options.snapshotMs ?? 0
+  const waitMs = options.waitMs ?? 60_000
+  /** A route's next fault, if a test queued one. */
+  const faultFor = (route: Fault['route']) => {
+    const i = faults.findIndex((f) => f.route === route)
+    return i < 0 ? undefined : faults.splice(i, 1)[0]
+  }
+  /** The same key with another body: Cubicle's 409. */
+  const conflicting = (kind: string, idem: string | undefined, body: unknown) => {
+    if (!idem) return false
+    const was = bodies.get(`${kind}:${idem}`)
+    const now = JSON.stringify(body ?? {})
+    if (was === undefined) { bodies.set(`${kind}:${idem}`, now); return false }
+    return was !== now
+  }
+  /** Until `done` holds or `waitMs` passes: whether it settled. */
+  const settle = async (done: () => boolean) => {
+    const until = Date.now() + waitMs
+    while (!done() && Date.now() < until) await new Promise((r) => setTimeout(r, 5))
+    return done()
+  }
   const environments = options.environments ?? {}
   const scripts: Record<string, Script> = { ...options.scripts }
   /** Held before a command of that script runs (a test's way to stop the world mid-step). */
@@ -82,7 +124,7 @@ export async function fakeCubicle(options: FakeOptions) {
   }
   const boxJson = (b: FakeBox) => ({
     id: b.id, name: b.name, org: { id: 'org-1', name: 'acme' }, size: b.size, baseImage: 'debian-cloud', isDesktop: false,
-    environment: b.environment, labels: b.labels, state: b.state, memorySaved: b.state === 'paused', failure: null,
+    environment: b.environment, labels: b.labels, state: b.state, memorySaved: b.state === 'paused', failure: b.failure ?? null,
     pauseOnIdleSeconds: b.pauseOnIdleSeconds, lastActivityAt: null, pauseAt: null, expiresAt: b.expiresAt,
     createdBy: { id: 'acme/api', identity: 'acme/api' }, sourceSnapshotId: b.sourceSnapshotId, forkedFrom: null,
     ssh: { user: 'cubicle', host: 'ssh.cubicle.test', command: `ssh ${b.id}@ssh.cubicle.test`, hostname: `${b.name}.acme.cubicle.test`, hostKey: null },
@@ -157,6 +199,8 @@ export async function fakeCubicle(options: FakeOptions) {
     }
     await mkdir(join(home, '.local', 'bin'), { recursive: true })
     await writeFile(join(home, '.local', 'bin', 'superego'), SUPEREGO_STUB, { mode: 0o755 })
+    // Who's logged in there: nobody, unless a test writes ~/who.txt (this computer's own logins aren't the Box's).
+    await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\ncat "$HOME/who.txt" 2> /dev/null || true\n', { mode: 0o755 })
     const box: FakeBox = {
       id, name: body.name ?? `box-${boxes.size + 1}`, size: body.size ?? (body.snapshotId ? snapshots.get(body.snapshotId)!.size : 'default'), state: 'running',
       labels: body.labels ?? {}, environment: body.environment ?? null, pauseOnIdleSeconds: body.pauseOnIdleSeconds ?? null,
@@ -178,13 +222,16 @@ export async function fakeCubicle(options: FakeOptions) {
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
     const [v1, kind, ref, sub, cmd, leaf] = parts
     if (v1 !== 'v1') return fail(res, 404, 'not_found', 'No such route')
-    if (kind === 'me') return json(res, 200, { id: 'acme/api', identity: 'acme/api', orgs: [{ id: 'org-1', name: 'acme', role: 'owner', personal: false, boxCreateAllowed: true, suspended: false, plan: 'payg', quotas: { maxConcurrentBoxes: 10, maxSavedSnapshots: maxSnapshots, allowedBoxSizes: sizes } }] })
+    if (kind === 'me') return json(res, 200, { id: 'acme/api', identity: 'acme/api', sshGateway: { host: 'ssh.cubicle.test', publicKey: HOST_KEY }, orgs: [{ id: 'org-1', name: 'acme', role: 'owner', personal: false, boxCreateAllowed: true, suspended: false, plan: 'payg', quotas: { maxConcurrentBoxes: 10, maxSavedSnapshots: maxSnapshots, allowedBoxSizes: sizes } }] })
     if (kind === 'orgs' && sub === 'environments') return json(res, 200, { items: Object.entries(environments).map(([name, vars]) => ({ name, variables: Object.keys(vars).map((v) => ({ name: v, secret: true })), boxCount: 0, createdAt: now() })), next: null })
     if (kind === 'snapshots') {
       if (!ref) return json(res, 200, { items: [...snapshots.values()].map(snapJson), next: null })
       const s = snapshots.get(ref)
       if (!s) return fail(res, 404, 'not_found', 'No such snapshot')
-      if (req.method === 'DELETE') { snapshots.delete(ref); await rm(s.dir, { recursive: true, force: true }); res.writeHead(204); return res.end() }
+      if (req.method === 'DELETE') {
+        if (s.state === 'pending') return fail(res, 409, 'conflict', 'Snapshot pending', 'snapshot_not_complete')
+        snapshots.delete(ref); await rm(s.dir, { recursive: true, force: true }); res.writeHead(204); return res.end()
+      }
       return json(res, 200, snapJson(s))
     }
     if (kind !== 'boxes') return fail(res, 404, 'not_found', 'No such route')
@@ -197,7 +244,10 @@ export async function fakeCubicle(options: FakeOptions) {
       const allowed = ['org', 'name', 'labels', 'size', 'baseImage', 'environment', 'pauseOnIdleSeconds', 'snapshotId', 'includeMemory', 'wait']
       const extra = Object.keys(body ?? {}).find((k) => !allowed.includes(k))
       if (extra) return fail(res, 400, 'invalid_request', `Unknown field ${extra}`)
+      if (conflicting('box', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
       if (idem && making.has(idem)) return json(res, 200, boxJson(await making.get(idem)!))
+      const fault = faultFor('create')
+      if (fault) return fail(res, fault.status, fault.code, fault.message ?? fault.code, fault.reason)
       if (body?.name && !NAME.test(body.name)) return fail(res, 400, 'invalid_request', 'Bad name')
       if (body?.name && [...boxes.values()].some((b) => b.name === body.name)) return fail(res, 409, 'conflict', 'Name taken', 'name_taken')
       if (body?.snapshotId && body.baseImage) return fail(res, 400, 'invalid_request', 'baseImage and snapshotId')
@@ -212,12 +262,22 @@ export async function fakeCubicle(options: FakeOptions) {
       if (body?.environment && !environments[body.environment]) return fail(res, 404, 'not_found', 'No such environment')
       const made = makeBox(body ?? {}, idem)
       if (idem) making.set(idem, made)
-      return json(res, 200, boxJson(await made))
+      const box = await made
+      // Starting takes a while, and may end `failed`.
+      const failing = failNextCreate
+      failNextCreate = undefined
+      if (createMs || failing) {
+        box.state = 'creating'
+        setTimeout(() => { if (box.state === 'creating') { box.state = failing ? 'failed' : 'running'; box.failure = failing ?? null } }, createMs)
+      }
+      const settled = body?.wait ? await settle(() => box.state !== 'creating') : box.state !== 'creating'
+      return json(res, settled ? 200 : 202, boxJson(box))
     }
     const box = findBox(ref)
     if (!box) return fail(res, 404, 'not_found', 'No such Box')
+    if (!sub && req.method === 'GET') return json(res, 200, boxJson(box))
+    if (!sub && req.method === 'DELETE' && busy.has(box.id)) return fail(res, 409, 'conflict', 'A snapshot is in progress', 'box_busy')
     if (!sub) {
-      if (req.method === 'GET') return json(res, 200, boxJson(box))
       if (req.method === 'PATCH') {
         if (body.labels) for (const [k, v] of Object.entries(body.labels)) { if (v === null) delete box.labels[k]; else box.labels[k] = v as string }
         if ('pauseOnIdleSeconds' in body) box.pauseOnIdleSeconds = body.pauseOnIdleSeconds
@@ -232,7 +292,13 @@ export async function fakeCubicle(options: FakeOptions) {
         return res.end()
       }
     }
-    if (sub === 'start') { box.state = 'running'; box.expiresAt = null; return json(res, 200, boxJson(box)) }
+    const route = sub === 'start' ? 'start' : sub === 'pause' ? 'pause' : !sub && req.method === 'DELETE' ? 'delete' : sub === 'snapshots' ? 'snapshot' : sub === 'commands' && !cmd && req.method === 'POST' ? 'command' : undefined
+    if (route) {
+      const fault = faultFor(route)
+      if (fault) return fail(res, fault.status, fault.code, fault.message ?? fault.code, fault.reason)
+      if (busy.has(box.id) && route !== 'command') return fail(res, 409, 'conflict', 'A snapshot is in progress', 'box_busy')
+    }
+    if (sub === 'start') { box.state = 'running'; box.failure = null; box.expiresAt = null; return json(res, 200, boxJson(box)) }
     if (sub === 'pause') {
       stopCommands(box.id, 'Box paused')
       box.state = 'paused'
@@ -240,19 +306,26 @@ export async function fakeCubicle(options: FakeOptions) {
       return json(res, 200, boxJson(box))
     }
     if (sub === 'snapshots' && req.method === 'POST') {
+      if (conflicting('snap', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
       if (idem && keys.has(`snap:${idem}`)) return json(res, 200, snapJson(snapshots.get(keys.get(`snap:${idem}`)!)!))
       if (maxSnapshots !== null && snapshots.size >= maxSnapshots) return fail(res, 403, 'quota_exceeded', 'Saved snapshot limit reached')
       const id = uuid()
       const dir = join(root, `snap-${id}`)
       await cp(box.home, dir, { recursive: true })
-      const s: FakeSnapshot = { id, name: body?.name ?? 'snapshot', state: 'complete', size: box.size, box: box.id, dir, createdAt: now(), failure: null }
+      const s: FakeSnapshot = { id, name: body?.name ?? 'snapshot', state: snapshotMs ? 'pending' : 'complete', size: box.size, box: box.id, dir, createdAt: now(), failure: null }
       snapshots.set(id, s)
       if (idem) keys.set(`snap:${idem}`, id)
-      return json(res, 200, snapJson(s))
+      if (snapshotMs) {
+        busy.add(box.id)
+        setTimeout(() => { s.state = 'complete'; busy.delete(box.id) }, snapshotMs)
+      }
+      // A pending one answers 202 with `wait` once its wait is over: here, at once.
+      return json(res, s.state === 'complete' ? 200 : 202, snapJson(s))
     }
     if (sub === 'commands') {
       if (!cmd && req.method === 'POST') {
         if (box.state !== 'running') return fail(res, 409, 'conflict', 'Box is not running', 'box_not_running')
+        if (conflicting('cmd', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
         if (idem && keys.has(`cmd:${idem}`)) {
           const c = commands.get(keys.get(`cmd:${idem}`)!)!
           return json(res, 202, commandJson(c))
@@ -319,6 +392,12 @@ export async function fakeCubicle(options: FakeOptions) {
       return () => { gates.delete(script); release() }
     },
     setMaxSnapshots(max: number | null) { maxSnapshots = max },
+    /** The next call to `route` fails so. */
+    fault(f: Fault) { faults.push(f) },
+    /** The next Box made ends `failed`, saying this. */
+    failNextCreate(why: string) { failNextCreate = why },
+    /** An ssh connection to it (Superego's link, a push): Cubicle's gateway starts a paused Box. */
+    connect(id: string) { const b = boxes.get(id); if (b && b.state === 'paused') { b.state = 'running'; b.expiresAt = null } },
     homeOf: (id: string) => join(root, id),
     commandsOf: (box: string) => [...commands.values()].filter((c) => c.box === box),
     async close() {

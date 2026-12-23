@@ -6,13 +6,16 @@
 // touches a Box it didn't make. A project's scripts run only through the provider's API on such a Box (and refuse on
 // any other: guard.sh), never on this computer or a machine added by hand.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { RpcError, type MachineEntry, type ThreadInfo } from 'superego'
+import { RpcError, type MachineEntry, type ThreadInfo, type WorktreeStatus } from 'superego'
 import { ended, ProviderError, type Box, type Command, type Provider, type Size } from './provider.ts'
 import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git } from './local.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
-  LABEL, RECORD_LABEL, STEP_WORDS, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
+  LABEL, RECORD_LABEL, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
 } from './shared.ts'
+
+/** Where Superego is installed on a Box: apart from every project's checkout (one called Superego too). */
+export const SUPEREGO_DIR = '.superego-cloud/superego'
 
 export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'daemon', 'resume', 'discard']
 
@@ -50,7 +53,13 @@ export type Rec = {
   waking?: boolean
   lastBusyAt: number
   /** Lanes there (started from this machine) that finished, as first seen: the machine stays up a while after. */
-  lanes: Record<string, { activeAt: number; seenAt: number }>
+  lanes: Record<string, Lane>
+  /** When it last went to sleep: work read before then is what it had. */
+  sleptAt?: number
+  /** How the provider last said its Box stands. */
+  boxState?: string
+  /** How many times setup was run again on it: the next one's Idempotency-Key. */
+  setupRuns?: number
   /** How many keep-awake commands ended: the next one's Idempotency-Key, so one asked for twice (a restart) is one. */
   keptAwake?: number
   cost: { seconds: number }
@@ -59,6 +68,12 @@ export type Rec = {
   resumeCheckAt?: number
   told?: string[]
 }
+
+/**
+ * A lane there (a thread another machine's lead started) that finished, as first seen: the machine stays up a while
+ * after, for its lead to read it, and longer while its branch waits to be landed.
+ */
+export type Lane = { activeAt: number; seenAt: number; title?: string; branch?: string; unlanded?: boolean }
 
 export type Kept = { version: 1; machines: Rec[]; templates: Template[] }
 export const EMPTY: Kept = { version: 1, machines: [], templates: [] }
@@ -97,12 +112,17 @@ export type Timing = {
   resumeWait: number
   /** Warned this long before the provider deletes a sleeping Box with unlanded work. */
   expiryWarnMs: number
+  /** How long a finished lane's unlanded branch holds its machine up, for its lead to land it. */
+  landingMs: number
+  /** How long a snapshot may stay pending. */
+  snapshotMs: number
   /** Nothing working this long, it sleeps: unset, the idle setting's minutes (a test's shorter). */
   idleMs?: number
 }
 export const TIMING: Timing = {
   tickMs: 30_000, graceMs: 10 * 60_000, connectMs: 3 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
   keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, expiryWarnMs: 3 * 24 * 3600_000,
+  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000,
 }
 
 export type Deps = {
@@ -115,6 +135,8 @@ export type Deps = {
   file: { read(): Promise<Kept>; save(kept: Kept): Promise<void> }
   logs: Logs
   idleSeconds(): number
+  /** `host`'s ssh key put in the user's known_hosts; a different one there already is refused, never replaced. */
+  pinHostKey(host: string, publicKey: string): Promise<void>
   superegoCheckout(): string
   project(id: string): Promise<{ id: string; name: string; paths: string[] } | undefined>
   publish(overview: Omit<Overview, 'configured'>): void
@@ -126,6 +148,16 @@ export type Deps = {
 export type NewMachine = { name?: string; size: string; project?: string; environment?: string | null; saveTemplate?: boolean }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/** A provider's refusal as the user reads it: what to do about it, where there's something to do. */
+export function plain(error: unknown): string {
+  if (error instanceof ProviderError) {
+    if (error.code === 'capacity') return 'Cubicle has no room for it right now: Retry in a few minutes'
+    if (error.code === 'billing_required') return 'Cubicle needs a payment method or credit (its Dashboard → Billing)'
+    if (error.code === 'quota_exceeded' || error.code === 'plan_required') return `Over Cubicle's plan limits: ${error.message}`
+  }
+  return message(error)
+}
 const random = () => Math.random().toString(36).slice(2, 6)
 export const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project'
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -149,6 +181,8 @@ export function guarded(provider: Provider, machineId: string, ownsSnapshot: (id
     ...provider,
     sizes: () => provider.sizes(),
     limits: () => provider.limits(),
+    hostKey: () => provider.hostKey(),
+    running: guard(provider.running.bind(provider)),
     environments: () => provider.environments(),
     get: (id) => provider.get(id),
     list: (labels) => provider.list({ ...labels, [LABEL]: machineId }),
@@ -191,6 +225,8 @@ export function createEngine(deps: Deps) {
   const seen = new Map<string, { threads: ThreadInfo[] | null; reachable: boolean; at: number }>()
   const starting = new Set<string>()
   let lastTick = Date.now()
+  let problem: string | undefined
+  const laneLooks = new Map<string, number>()
 
   const provider = async () => guarded(await deps.provider(), deps.machineId, (id) => kept.templates.some((x) => x.snapshot === id))
   const find = (id: string) => kept.machines.find((m) => m.id === id)
@@ -281,7 +317,9 @@ export function createEngine(deps: Deps) {
     new Error(`${c.state === 'complete' ? `exited ${c.exitCode}` : c.state}${c.failure ? `: ${c.failure}` : ''}; its log says why`)
 
   async function waitSnapshot(p: Provider, id: string, signal: AbortSignal) {
+    const deadline = Date.now() + t.snapshotMs
     for (;;) {
+      if (Date.now() > deadline) throw new Error(`the snapshot was still pending after ${Math.round(t.snapshotMs / 60_000)} minutes`)
       const s = await p.snapshotGet(id)
       if (!s) throw new Error('the snapshot is gone')
       if (s.state === 'complete') return s
@@ -337,41 +375,46 @@ export function createEngine(deps: Deps) {
   const steps: Record<Step, (rec: Rec, signal: AbortSignal) => Promise<string | void>> = {
     async box(rec) {
       const p = await provider()
-      if (rec.boxId) {
-        const box = await p.get(rec.boxId)
-        if (box) {
-          const running = box.state === 'running' ? box : await p.start(box.id)
-          await change(rec.id, (r) => { r.target = running.sshTarget ?? r.target; r.home = running.home })
-          return
+      // Its Box, if one was made already (recorded, or made by a request whose answer never came back: a restart,
+      // a timeout): taken up again, never a second one.
+      let found = rec.boxId ? await p.get(rec.boxId) : null
+      if (!found) found = (await p.list({ [RECORD_LABEL]: rec.id }))[0] ?? null
+      let note: string | undefined
+      if (!found) {
+        const template = rec.purpose === 'template'
+          ? rec.project ? pick(kept.templates.filter((x) => x.kind === 'base'), { superego: rec.superegoWanted!, size: rec.size }) : undefined
+          : pick(kept.templates, { ...(rec.project ? { project: rec.project.id } : {}), superego: rec.superegoWanted!, size: rec.size })
+        const from: Rec['from'] = template
+          ? { kind: template.kind, snapshot: template.snapshot, superego: template.superego, ...(template.kind === 'project' ? { setupHash: template.setupHash ?? null, ...(template.checkout ? { checkout: template.checkout } : {}) } : {}) }
+          : { kind: 'image' }
+        await change(rec.id, (r) => { r.from = from })
+        try {
+          found = await p.create({
+            name: rec.name, size: rec.size, labels: { [LABEL]: deps.machineId, [RECORD_LABEL]: rec.id },
+            ...(rec.environment ? { environment: rec.environment } : {}),
+            ...(template ? { template: template.snapshot } : {}),
+            idleSeconds: deps.idleSeconds(), key: `${rec.id}-box-${rec.attempt}`,
+          })
+        } catch (error) {
+          // A template that's gone (deleted elsewhere) is forgotten, so a retry starts from the next best; only once
+          // the provider says the snapshot itself is gone (a 404 can be the environment's).
+          if (template && error instanceof ProviderError && (error.status === 404 || error.reason === 'snapshot_not_complete')) {
+            if (!await p.snapshotGet(template.snapshot).catch(() => 'unknown')) {
+              kept.templates = kept.templates.filter((x) => x.snapshot !== template.snapshot)
+              await save()
+            }
+          }
+          throw error
         }
+        note = template ? `from the ${template.kind === 'base' ? 'base' : 'project'} template` : 'from the plain image'
       }
-      // A rebuild starts clean: the base from the plain image, a project's from the base.
-      const template = rec.purpose === 'template'
-        ? rec.project ? pick(kept.templates.filter((x) => x.kind === 'base'), { superego: rec.superegoWanted!, size: rec.size }) : undefined
-        : pick(kept.templates, { ...(rec.project ? { project: rec.project.id } : {}), superego: rec.superegoWanted!, size: rec.size })
-      const from: Rec['from'] = template
-        ? { kind: template.kind, snapshot: template.snapshot, superego: template.superego, ...(template.kind === 'project' ? { setupHash: template.setupHash ?? null, ...(template.checkout ? { checkout: template.checkout } : {}) } : {}) }
-        : { kind: 'image' }
-      await change(rec.id, (r) => { r.from = from })
-      let box: Box
-      try {
-        box = await p.create({
-          name: rec.name, size: rec.size, labels: { [LABEL]: deps.machineId, [RECORD_LABEL]: rec.id },
-          ...(rec.environment ? { environment: rec.environment } : {}),
-          ...(template ? { template: template.snapshot } : {}),
-          idleSeconds: deps.idleSeconds(), key: `${rec.id}-box-${rec.attempt}`,
-        })
-      } catch (error) {
-        // A template that's gone (deleted elsewhere): forgotten, so a retry starts from the next best.
-        if (template && error instanceof ProviderError && (error.status === 404 || error.reason === 'snapshot_not_complete')) {
-          kept.templates = kept.templates.filter((x) => x.snapshot !== template.snapshot)
-          await save()
-        }
-        throw error
-      }
-      await change(rec.id, (r) => { r.boxId = box.id; r.target = box.sshTarget ?? undefined; r.home = box.home })
-      if (!box.sshTarget) throw new Error(`${(await deps.provider()).name} gave the Box no ssh address`)
-      return template ? `from the ${template.kind === 'base' ? 'base' : 'project'} template` : 'from the plain image'
+      const made = found
+      await change(rec.id, (r) => { r.boxId = made.id; r.target = made.sshTarget ?? r.target; r.home = made.home })
+      const running = made.state === 'running' ? made : made.state === 'asleep' || made.state === 'failed' ? await p.start(made.id) : await p.running(made.id)
+      await change(rec.id, (r) => { r.target = running.sshTarget ?? r.target; r.home = running.home })
+      if (!running.sshTarget) throw new Error(`${p.name} gave the Box no ssh address`)
+      await pinHostKey(p, running.sshTarget)
+      return note
     },
     async claim(rec) {
       await exec(rec, scriptArgv('claim.sh', rec.boxId!), { log: 'create' })
@@ -382,13 +425,14 @@ export function createEngine(deps: Deps) {
     },
     async superego(rec, signal) {
       const commit = rec.superegoWanted!
-      await push(deps.git, deps.superegoCheckout(), deps.host.gitUrl(box(rec), 'dev/superego'), commit, 'main')
+      await push(deps.git, deps.superegoCheckout(), deps.host.gitUrl(box(rec), SUPEREGO_DIR), commit, 'main')
       const c = await long(rec, 'superego', scriptArgv('install-superego.sh'), { timeoutSeconds: 30 * 60, kind: 'superego', signal })
       if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand(c)
       await change(rec.id, (r) => { r.superego = commit })
     },
     async 'base-template'(rec, signal) {
-      return saveTemplate(rec, { kind: 'base', superego: rec.superegoWanted!, size: rec.size }, signal)
+      const said = await saveTemplate(rec, { kind: 'base', superego: rec.superegoWanted!, size: rec.size }, signal)
+      return rec.purpose === 'template' && !rec.project ? builderSaves(rec, said) : said
     },
     async checkout(rec) {
       const p = rec.project!
@@ -405,14 +449,16 @@ export function createEngine(deps: Deps) {
       if (!ok) return 'failed: the machine is usable, its setup log says why'
     },
     async 'project-template'(rec, signal) {
-      return saveTemplate(rec, {
+      return builderSaves(rec, await saveTemplate(rec, {
         kind: 'project', project: rec.project!.id, setupHash: rec.setupHash ?? null, superego: rec.superego ?? rec.superegoWanted!,
         ...(rec.checkout ? { checkout: rec.checkout } : {}), size: rec.size,
-      }, signal)
+      }, signal))
     },
     async daemon(rec, signal) {
       await exec(rec, scriptArgv('activate.sh'), { log: 'create', timeoutSeconds: 60 })
       let link = rec.link && deps.host.entry(rec.link) ? rec.link : undefined
+      // Taken up again after a failure, which disabled it: enabled again.
+      if (link && deps.host.entry(link)?.state === 'disabled') await deps.host.update(link, true)
       if (!link) {
         link = await deps.host.add(rec.target!, rec.name)
         const made = link
@@ -424,6 +470,7 @@ export function createEngine(deps: Deps) {
         if (!record) throw new Error(`${rec.project.name} isn't a project here any more`)
         await deps.host.call(link, 'project.join', { project: record, path: `${rec.home}/${dirOf(rec)}` })
       }
+      await signedIn(find(rec.id)!)
     },
     async resume(rec) {
       await resume(rec)
@@ -435,6 +482,31 @@ export function createEngine(deps: Deps) {
   }
 
   const box = (rec: Rec) => ({ target: rec.target!, home: rec.home! })
+
+  /** A Rebuild is for its template: one it couldn't save fails it, said on its row, rather than ending quietly. */
+  function builderSaves(rec: Rec, said: string) {
+    if (rec.purpose === 'template' && said !== 'saved') throw new Error(`the template wasn't saved: ${said.replace(/^not saved: /, '')}`)
+    return said
+  }
+
+  /** The gateway's key, pinned before anything connects; a different one already there stops it. */
+  async function pinHostKey(p: Provider, target: string) {
+    const gateway = await p.hostKey()
+    const host = target.slice(target.indexOf('@') + 1)
+    if (!gateway || gateway.host !== host) throw new Error(`${p.name} didn't say ${host}'s ssh host key, so it can't be pinned before connecting`)
+    await deps.pinHostKey(host, gateway.publicKey)
+  }
+
+  /** Whether a model can run there: a fresh machine has no sign-in of its own. Said on its row when not. */
+  async function signedIn(rec: Rec) {
+    if (!rec.link) return
+    const catalog = await deps.host.call(rec.link, 'agent.models', {}).catch(() => undefined) as { models?: unknown[] } | undefined
+    if (!catalog) return
+    await change(rec.id, (r) => {
+      if (catalog.models?.length) delete r.warnings.signin
+      else r.warnings.signin = `No model signed in there: open Settings → Models & Providers with ${r.name} selected`
+    })
+  }
 
   async function connected(link: string, signal: AbortSignal) {
     const deadline = Date.now() + t.connectMs
@@ -482,13 +554,14 @@ export function createEngine(deps: Deps) {
 
   /** A project's .agents/setup on its Box: true once it succeeded. A failure leaves the machine usable, said so. */
   async function runSetup(rec: Rec, signal: AbortSignal, inCreation: boolean) {
-    const slot = inCreation ? 'setup' : 'rerun-setup'
+    const slot = inCreation ? 'setup' : `rerun-setup-${rec.setupRuns ?? 0}`
     await change(rec.id, (r) => { r.setup = { state: 'running', at: Date.now(), inCreation } })
     const c = await long(rec, slot, scriptArgv('setup.sh', dirOf(rec), String(t.setupSeconds)), {
       timeoutSeconds: t.setupSeconds + 120, env: { SUPEREGO_CLOUD_BOX: rec.boxId! }, kind: 'setup', signal,
     })
     const ok = c.state === 'complete' && c.exitCode === 0
     await change(rec.id, (r) => {
+      if (!inCreation) r.setupRuns = (r.setupRuns ?? 0) + 1
       r.setup = { state: ok ? 'ok' : 'failed', at: Date.now(), code: c.exitCode, inCreation }
       if (ok) delete r.warnings.setup
       else r.warnings.setup = c.exitCode === 97 ? 'Setup refused: not a Box cloud-machines claimed' : `.agents/setup ${c.state === 'complete' ? `exited ${c.exitCode}` : c.state}`
@@ -577,12 +650,25 @@ export function createEngine(deps: Deps) {
     }
   }
 
+  /** Its machine disabled (so Superego's reconnect leaves the Box asleep), a failure to do so said on it. */
+  async function quiet(rec: Rec) {
+    if (!rec.link || deps.host.entry(rec.link)?.state === 'disabled') return
+    try {
+      await deps.host.update(rec.link, false)
+    } catch (error) {
+      console.error(`cloud-machines: disabling ${rec.name}: ${message(error)}`)
+      await change(rec.id, (r) => { r.warnings.billing = `Couldn't disable it in Superego, which may keep waking its Box: ${message(error)}` })
+    }
+  }
+
   /** A step failed: said, the Box paused so it bills nothing while the user picks Retry or Delete. */
   async function fail(id: string, step: Step, error: unknown) {
-    const why = message(error)
+    const why = plain(error)
     console.error(`cloud-machines: ${STEP_WORDS[step].toLowerCase()} failed: ${why}`)
     const rec = find(id)
     if (rec) await log(rec, 'create', `!! ${STEP_WORDS[step]} failed: ${why}`)
+    // Added already: disabled before the Box is paused, or Superego's reconnect would start it again.
+    if (rec?.link) await quiet(rec)
     if (rec?.boxId) {
       try {
         const p = await provider()
@@ -624,9 +710,10 @@ export function createEngine(deps: Deps) {
     await change(id, (r) => {
       if (threads.some(busy)) r.lastBusyAt = now
       for (const thread of threads) {
-        if (thread.parentAt?.machine !== deps.machineId) continue
+        // A lead's lane, this daemon's or another's.
+        if (!thread.parentAt) continue
         if (thread.status.state === 'working') delete r.lanes[thread.id]
-        else if (r.lanes[thread.id]?.activeAt !== thread.activeAt) r.lanes[thread.id] = { activeAt: thread.activeAt, seenAt: now }
+        else if (r.lanes[thread.id]?.activeAt !== thread.activeAt) r.lanes[thread.id] = { activeAt: thread.activeAt, seenAt: now, title: thread.title }
       }
       const listed = new Set(threads.map((x) => x.id))
       for (const lane of Object.keys(r.lanes)) if (!listed.has(lane)) delete r.lanes[lane]
@@ -634,6 +721,29 @@ export function createEngine(deps: Deps) {
       if (r.asleep && !r.waking && r.link && deps.host.entry(r.link)?.state !== 'disabled') { r.asleep = false; r.lastBusyAt = now }
     })
     if (threads.some((x) => x.status.state === 'working')) await keepAwake(id)
+    await checkLanes(id)
+  }
+
+  /** Whether each finished lane's branch is landed yet, as Worktrees there says; said on the row while one isn't. */
+  async function checkLanes(id: string, only?: (lane: Lane) => boolean) {
+    const rec = find(id)
+    if (!rec?.link) return
+    const link = rec.link
+    const asks = Object.entries(rec.lanes).filter(([, lane]) => lane.unlanded !== false && (!only || only(lane)))
+    for (const [thread, lane] of asks) {
+      const status = await deps.host.call(link, 'worktrees.status', { thread }).catch(() => undefined) as WorktreeStatus | null | undefined
+      if (status === undefined) continue
+      const unlanded = Boolean(status && !status.removed && !status.merged && status.ahead > 0)
+      await change(id, (r) => {
+        const now = r.lanes[thread]
+        if (now && now.activeAt === lane.activeAt) r.lanes[thread] = { ...now, unlanded, ...(status?.branch ? { branch: status.branch } : {}) }
+      })
+    }
+    await change(id, (r) => {
+      const waiting = Object.values(r.lanes).filter((l) => l.unlanded).map((l) => l.branch ?? l.title ?? 'a lane')
+      if (waiting.length) r.warnings.landing = `${waiting.length === 1 ? 'A branch waits' : `${waiting.length} branches wait`} to be landed: ${waiting.join(', ')}`
+      else delete r.warnings.landing
+    })
   }
 
   /** Why it can't sleep now, or nothing. */
@@ -645,6 +755,8 @@ export function createEngine(deps: Deps) {
     if (threads?.some((x) => x.status.state === 'blocked')) return 'a thread there waits on you'
     const lane = Object.values(rec.lanes).find((l) => now - l.seenAt < t.graceMs)
     if (lane) return `a lane there finished ${Math.round((now - lane.seenAt) / 60_000)} min ago and its lead may not have read it yet`
+    const landing = Object.values(rec.lanes).find((l) => l.unlanded && now - l.seenAt < t.landingMs)
+    if (landing) return `a lane's branch there (${landing.branch ?? landing.title ?? 'a lane'}) waits to be landed`
     if (rec.commands['keep-awake']) return 'its agents were working a moment ago'
     if (rec.waking || rec.setup?.state === 'running') return 'it is busy'
     return undefined
@@ -672,10 +784,10 @@ export function createEngine(deps: Deps) {
 
   async function workOf(rec: Rec): Promise<Work | undefined> {
     if (!rec.project || !rec.boxId) return undefined
-    const ran = await exec(rec, scriptArgv('work.sh', dirOf(rec)))
+    const ran = await exec(rec, scriptArgv('work.sh', dirOf(rec), rec.branch ?? 'main'))
     const line = ran.stdout.trim().split('\n').pop() ?? '{}'
-    const parsed = JSON.parse(line) as { branches?: string[]; dirty?: string[] }
-    return { at: Date.now(), branches: parsed.branches ?? [], dirty: (parsed.dirty ?? []).map((d) => d.replace(`${rec.home}/`, '~/')) }
+    const parsed = JSON.parse(line) as { branches?: string[]; dirty?: string[]; sessions?: number }
+    return { at: Date.now(), branches: parsed.branches ?? [], dirty: (parsed.dirty ?? []).map((d) => d.replace(`${rec.home}/`, '~/')), sessions: parsed.sessions ?? 0 }
   }
 
   async function sleepNow(id: string, by: 'idle' | 'user') {
@@ -690,9 +802,17 @@ export function createEngine(deps: Deps) {
       }
       const p = await provider()
       const b = await p.get(rec.boxId!)
+      let sessions = 0
+      const sleeping = Date.now()
       if (b?.state === 'running') {
         const work = await workOf(rec).catch((error) => { console.error(`cloud-machines: reading ${rec.name}'s work: ${message(error)}`); return undefined })
         if (work) await change(id, (r) => { r.work = work })
+        sessions = work?.sessions ?? 0
+      }
+      // Someone in a terminal there over ssh (pausing drops their connection). Superego's own link has no terminal.
+      if (sessions) {
+        if (by === 'user') throw new RpcError('busy', 'Not now: someone is logged in there over ssh')
+        return
       }
       // Looked at again last thing: a thread may have started meanwhile, and snoozed threads (which run on, out of the
       // list the watch follows) are asked for apart.
@@ -704,7 +824,7 @@ export function createEngine(deps: Deps) {
       }
       await deps.host.update(rec.link, false)
       if (b?.state === 'running') await p.pause(rec.boxId!)
-      await change(id, (r) => { r.asleep = true })
+      await change(id, (r) => { r.asleep = true; r.sleptAt = sleeping; delete r.warnings.sleep })
     })
   }
 
@@ -722,6 +842,21 @@ export function createEngine(deps: Deps) {
         await change(id, (r) => { r.asleep = false; r.lastBusyAt = Date.now() })
         await connected(rec.link, deps.signal)
         await resume(find(id)!)
+        await signedIn(find(id)!)
+        await change(id, (r) => { delete r.warnings.wake })
+      } catch (error) {
+        // Not up after all: disabled and paused again, so it isn't left starting and being woken.
+        const why = plain(error)
+        console.error(`cloud-machines: waking ${rec.name}: ${why}`)
+        await quiet(rec)
+        try {
+          const p = await provider()
+          if ((await p.get(rec.boxId))?.state === 'running') await p.pause(rec.boxId)
+        } catch (pauseError) {
+          console.error(`cloud-machines: pausing ${rec.name} after a failed wake: ${message(pauseError)}`)
+        }
+        await change(id, (r) => { r.asleep = true; r.warnings.wake = `Waking failed: ${why}` })
+        throw new RpcError('wake_failed', `Waking failed: ${why}`)
       } finally {
         await change(id, (r) => { delete r.waking; r.lastBusyAt = Date.now() })
       }
@@ -738,8 +873,12 @@ export function createEngine(deps: Deps) {
     let boxes: Map<string, Box>
     try {
       boxes = new Map((await p.list({})).map((b) => [b.id, b]))
+      if (problem) { problem = undefined; publish() }
     } catch (error) {
       console.error(`cloud-machines: listing Boxes: ${message(error)}`)
+      // Said on the page: what it shows may be behind, and nothing sleeps meanwhile.
+      problem = `Couldn't reach ${p.name}: ${plain(error)}`
+      publish()
       return
     }
     for (const rec of [...kept.machines]) {
@@ -759,7 +898,10 @@ export function createEngine(deps: Deps) {
       await change(rec.id, (r) => {
         if (b.state === 'running') r.cost.seconds += span / 1000
         r.expiresAt = b.expiresAt
+        r.boxState = b.state
         delete r.warnings.gone
+        if (b.state === 'failed') r.warnings.boxfailed = `The Box failed${b.failure ? `: ${b.failure}` : ''}`
+        else delete r.warnings.boxfailed
       })
       if (rec.phase !== 'ready') continue
       // Keep-awake: ended, it's let go; ended at its limit while work goes on, started again.
@@ -775,6 +917,11 @@ export function createEngine(deps: Deps) {
         const ran = await exec(rec, scriptArgv('resume.sh', dirOf(rec), 'check'), { env: { SUPEREGO_CLOUD_BOX: rec.boxId } }).catch(() => null)
         if (ran) await heardResume(rec, ran.stdout)
       }
+      // Lanes whose branch waited to be landed: looked at again, at most each minute.
+      if (b.state === 'running' && Object.values(rec.lanes).some((l) => l.unlanded) && now - (laneLooks.get(rec.id) ?? 0) > 60_000) {
+        laneLooks.set(rec.id, now)
+        await checkLanes(rec.id, (l) => Boolean(l.unlanded))
+      }
       await warnExpiry(rec)
       if (rec.asleep || rec.waking) continue
       const last = seen.get(rec.id)
@@ -783,25 +930,41 @@ export function createEngine(deps: Deps) {
         await exclusive(rec.id, async () => {
           if (holding(find(rec.id)!)) return
           await deps.host.update(rec.link!, false)
-          await change(rec.id, (r) => { r.asleep = true })
+          await change(rec.id, (r) => { r.asleep = true; r.sleptAt = Date.now() })
+        }).catch(async (error) => {
+          console.error(`cloud-machines: disabling ${rec.name}: ${message(error)}`)
+          await change(rec.id, (r) => { r.warnings.sleep = `Couldn't let it sleep: ${message(error)}` })
         })
         continue
       }
       if (b.state === 'running' && last?.reachable && last.threads && now - rec.lastBusyAt >= (t.idleMs ?? deps.idleSeconds() * 1000)) {
-        await sleepNow(rec.id, 'idle').catch((error) => console.error(`cloud-machines: letting ${rec.name} sleep: ${message(error)}`))
+        await sleepNow(rec.id, 'idle').catch(async (error) => {
+          console.error(`cloud-machines: letting ${rec.name} sleep: ${message(error)}`)
+          await change(rec.id, (r) => { r.warnings.sleep = `Couldn't let it sleep: ${plain(error)}` })
+        })
       }
     }
   }
 
+  /** Whether what's unlanded there was read since it last slept (else it's as unknown as it gets). */
+  const workFresh = (rec: Rec) => Boolean(rec.work && (!rec.sleptAt || rec.work.at >= rec.sleptAt))
+
   async function warnExpiry(rec: Rec) {
     const key = `expiry-${rec.expiresAt}`
-    const unlanded = (rec.work?.branches.length ?? 0) + (rec.work?.dirty.length ?? 0)
-    if (!rec.expiresAt || !unlanded || rec.expiresAt - Date.now() > t.expiryWarnMs) {
+    const fresh = workFresh(rec)
+    const branches = rec.work?.branches.length ?? 0
+    const dirty = rec.work?.dirty.length ?? 0
+    // A project's machine with nothing to lose (read since it slept): no word. Anything unknown counts as something.
+    const quiet = !rec.project || (fresh && !branches && !dirty)
+    if (!rec.expiresAt || quiet || rec.expiresAt - Date.now() > t.expiryWarnMs) {
       if (rec.warnings.expiry) await change(rec.id, (r) => { delete r.warnings.expiry })
       return
     }
     const days = Math.max(0, Math.round((rec.expiresAt - Date.now()) / (24 * 3600_000)))
-    const words = `${rec.name} is deleted ${days ? `in ${days} day${days === 1 ? '' : 's'}` : 'today'} unless it's woken, with ${rec.work!.branches.length} unlanded branch${rec.work!.branches.length === 1 ? '' : 'es'} and ${rec.work!.dirty.length} uncommitted worktree${rec.work!.dirty.length === 1 ? '' : 's'}`
+    const when = `${rec.name} is deleted ${days ? `in ${days} day${days === 1 ? '' : 's'}` : 'today'} unless it's woken`
+    const words = fresh
+      ? `${when}, with ${branches} unlanded branch${branches === 1 ? '' : 'es'} and ${dirty} uncommitted worktree${dirty === 1 ? '' : 's'}`
+      : `${when}; what it has that isn't landed wasn't checked before it slept`
     await change(rec.id, (r) => { r.warnings.expiry = words })
     if (!rec.told?.includes(key)) {
       deps.problem(words)
@@ -817,6 +980,10 @@ export function createEngine(deps: Deps) {
     if (rec.phase === 'failed') return 'failed'
     if (rec.phase === 'creating') return STEPS[rec.next] === 'setup' ? 'setting up' : 'creating'
     if (rec.waking) return 'waking'
+    // As the provider last said, where that's something other than awake or asleep.
+    if (rec.boxState === 'failed') return 'failed'
+    if (rec.boxState === 'deleting') return 'deleting'
+    if (rec.boxState === 'unknown') return 'unknown'
     if (rec.setup?.state === 'running') return 'setting up'
     if (rec.asleep) return 'asleep'
     if (rec.setup?.state === 'failed') return 'setup failed'
@@ -838,13 +1005,17 @@ export function createEngine(deps: Deps) {
       ...(rec.work ? { work: rec.work } : {}),
       ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
       ...(rec.purpose === 'template' ? { template: true } : {}),
+      // What Retry does: the step that failed again, or (a machine whose Box failed or couldn't start) a wake.
+      ...(rec.phase === 'failed' ? { retry: 'create' as const } : rec.phase === 'ready' && (rec.boxState === 'failed' || rec.warnings.wake) ? { retry: 'wake' as const } : {}),
+      workFresh: workFresh(rec),
     }))
     return {
       machines,
       templates: kept.templates.map((x) => ({
-        kind: x.kind, size: x.size, createdAt: x.createdAt, state: 'complete',
+        snapshot: x.snapshot, kind: x.kind, size: x.size, createdAt: x.createdAt, state: 'complete',
         ...(x.project ? { project: x.project } : {}),
       })),
+      ...(problem ? { problem } : {}),
     }
   }
 
@@ -972,17 +1143,37 @@ export function createEngine(deps: Deps) {
     }
   }
 
-  async function work(id: string) {
+  /** What Delete says first: what isn't landed (read now if it's awake), and the threads working or waiting there. */
+  async function work(id: string): Promise<Before> {
     const rec = must(id)
-    if (rec.phase === 'ready' && !rec.asleep && rec.boxId) {
-      const fresh = await workOf(rec).catch(() => undefined)
-      if (fresh) await change(id, (r) => { r.work = fresh })
+    let failed: string | undefined
+    if (rec.phase === 'ready' && !rec.asleep && rec.boxId && rec.project) {
+      try {
+        const now = await workOf(rec)
+        if (now) await change(id, (r) => { r.work = now; delete r.sleptAt })
+      } catch (error) {
+        failed = message(error)
+      }
     }
-    return find(id)?.work ?? null
+    const after = find(id)!
+    const threads = seen.get(id)?.threads ?? []
+    return {
+      work: after.work ?? null, fresh: !failed && workFresh(after), ...(failed ? { failed } : {}),
+      working: threads.filter((x) => x.status.state === 'working').map((x) => x.title),
+      waiting: threads.filter((x) => x.status.state === 'blocked').map((x) => x.title),
+    }
+  }
+
+  /** A template deleted by the user: its snapshot, which is this extension's. */
+  async function forgetTemplate(snapshot: string) {
+    if (!kept.templates.some((x) => x.snapshot === snapshot)) throw new RpcError('not_found', 'No such template')
+    await (await provider()).snapshotRemove(snapshot)
+    kept.templates = kept.templates.filter((x) => x.snapshot !== snapshot)
+    await save()
   }
 
   return {
-    start, tick, create, retry, remove, rerunSetup, rebuild, applyIdle, work, overview,
+    start, tick, create, retry, remove, rerunSetup, rebuild, applyIdle, work, overview, forgetTemplate,
     wake: wakeNow,
     sleep: (id: string) => sleepNow(id, 'user'),
     byLink: (link: string) => kept.machines.find((m) => m.link === link),

@@ -8,4 +8,6 @@ cloud_machines_guard() {
   fi
 }
 export SUPEREGO_CLOUD=1
+# The provider's commands run with no login session: systemd's user manager (lingering) is found here.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

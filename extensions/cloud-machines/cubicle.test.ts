@@ -97,3 +97,40 @@ it('picks this project’s template at this Superego, then the base, then older 
   expect(pick(all, { superego: 'newer', size: 'small', project: 'p' })?.snapshot).toBe('p-old')
   expect(pick([], { superego: 'x', size: 'small' })).toBeUndefined()
 })
+
+it('answers a Box still starting at once, its id to keep, and waits for it apart; a failed one says why', async () => {
+  const slow = await fakeCubicle({ key: KEY, createMs: 200, waitMs: 10 })
+  try {
+    const c = cubicle(KEY, { base: slow.base, pollMs: 10, homeOf: slow.homeOf })
+    const made = await c.create({ name: 'slow', size: 'small', labels: {}, idleSeconds: 60, key: 's-1' })
+    expect(made.state).toBe('starting')
+    expect((await c.running(made.id)).state).toBe('running')
+    slow.failNextCreate('no disk')
+    const broken = await c.create({ name: 'broken', size: 'small', labels: {}, idleSeconds: 60, key: 's-2' })
+    await expect(c.running(broken.id)).rejects.toThrow('Cubicle start Box: the Box failed: no disk')
+    // The same key with another body: Cubicle's 409, not a second Box.
+    await expect(c.create({ name: 'slow', size: 'small', labels: {}, idleSeconds: 120, key: 's-1' })).rejects.toThrow('409 conflict')
+    expect(slow.boxes.size).toBe(2)
+  } finally { await slow.close() }
+})
+
+it('lists environments without a page size the route doesn’t take, says the gateway’s key, and never follows a redirect', async () => {
+  const c = client()
+  await c.environments()
+  expect(fake.seen.find((s) => s.path.includes('/environments'))?.path).toBe('/v1/orgs/acme/environments')
+  expect(await c.hostKey()).toEqual({ host: 'ssh.cubicle.test', publicKey: expect.stringMatching(/^ssh-ed25519 /) })
+  const { createServer } = await import('node:http')
+  const elsewhere: string[] = []
+  const away = createServer((req, res) => { elsewhere.push(String(req.headers.authorization)); res.end('{}') })
+  const redirecting = createServer((_req, res) => { res.writeHead(307, { location: `http://127.0.0.1:${(away.address() as { port: number }).port}/v1/me` }); res.end() })
+  await new Promise<void>((r) => away.listen(0, '127.0.0.1', r))
+  await new Promise<void>((r) => redirecting.listen(0, '127.0.0.1', r))
+  try {
+    const r = cubicle(KEY, { base: `http://127.0.0.1:${(redirecting.address() as { port: number }).port}` })
+    await expect(r.limits()).rejects.toThrow(/refused a redirect/)
+    expect(elsewhere).toEqual([])
+  } finally {
+    away.close()
+    redirecting.close()
+  }
+})

@@ -1,7 +1,11 @@
 // What runs on the user's own computer: git, reading their checkouts and pushing commits to a Box over their own ssh
 // (their registered key; the provider's API key never goes near it). Nothing here runs a project's code.
 import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { spawnGroup } from 'superego'
 
 export type Git = {
@@ -17,8 +21,8 @@ export const git: Git = {
         cwd, stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env, GIT_TERMINAL_PROMPT: '0',
-          // The user's key, never a prompt; the gateway's key taken on first contact, as the trial did.
-          GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15',
+          // The user's key, never a prompt; the gateway's key pinned before (pinHostKey), never taken on trust.
+          GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=15',
         },
       })
       let out = '', err = ''
@@ -49,8 +53,12 @@ export async function setupHashAt(g: Git, dir: string, commit: string): Promise<
   return text === null ? null : createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
+/** Where a checkout's from, without any credentials in it (a token in an https URL): it goes into a Box's commands. */
 export async function originOf(g: Git, dir: string) {
-  return g.run(dir, ['remote', 'get-url', 'origin']).catch(() => '')
+  return withoutCredentials(await g.run(dir, ['remote', 'get-url', 'origin']).catch(() => ''))
+}
+export function withoutCredentials(url: string) {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1')
 }
 
 export async function identityOf(g: Git, dir: string) {
@@ -60,7 +68,28 @@ export async function identityOf(g: Git, dir: string) {
 
 /** `commit` to `branch` of the checkout at `url` (a Box's, over ssh), forced: the checkout there is the Box's copy. */
 export async function push(g: Git, dir: string, url: string, commit: string, branch: string) {
-  await g.run(dir, ['push', '--quiet', '--force', url, `${commit}:refs/heads/${branch}`])
+  // Not the repository's own pre-push hooks: this copies a commit to a Box, it publishes nothing.
+  await g.run(dir, ['push', '--quiet', '--force', '--no-verify', url, `${commit}:refs/heads/${branch}`])
+}
+
+/**
+ * `host`'s ssh key in `file` (the user's known_hosts), before anything connects: added when there's none for it;
+ * the same one there already, nothing; a different one, refused and said, never replaced.
+ */
+export async function pinHostKey(host: string, publicKey: string, file = join(homedir(), '.ssh', 'known_hosts')) {
+  const [type, key] = publicKey.trim().split(/\s+/)
+  if (!type || !key) throw new Error(`${host}'s ssh host key isn't one: ${publicKey.slice(0, 40)}`)
+  const text = await readFile(file, 'utf8').catch(() => '')
+  const theirs = await new Promise<string>((resolve) => {
+    execFile('ssh-keygen', ['-F', host, '-f', file], (_error, stdout) => resolve(stdout ?? ''))
+  })
+  const entries = theirs.split('\n').filter((line) => line && !line.startsWith('#')).map((line) => line.split(/\s+/).slice(1, 3))
+  if (entries.some(([t, k]) => t === type && k === key)) return
+  if (entries.length) {
+    throw new Error(`${file} has a different key for ${host} than Cubicle gives (${type} ${key.slice(0, 16)}…): left as it is. Remove that line if you trust Cubicle's, then Retry`)
+  }
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
+  await appendFile(file, `${text && !text.endsWith('\n') ? '\n' : ''}${host} ${type} ${key}\n`, { mode: 0o600 })
 }
 
 /** The Box-side scripts (box/), as sent: guarded runners with guard.sh before them. */

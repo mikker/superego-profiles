@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # What a cloud machine has before Superego, idempotent: the basics a project's .agents/setup may assume, as Amp's base
 # machine has them (git, node, npm, pnpm, yarn, bun, python, uv, ripgrep, jq, unzip, lsof, build tools), mise for the
-# rest, and an empty checkout to push Superego into. No Docker, Chromium or Nix: a project's setup installs those.
+# rest, and an empty checkout to push Superego into (~/.superego-cloud/superego). No Docker, Chromium or Nix: a project's setup installs those.
 set -euo pipefail
 exec 2>&1
 step() { echo "==> $*"; }
 export DEBIAN_FRONTEND=noninteractive
 
 packages=(build-essential pkg-config ca-certificates curl wget git openssh-client unzip zip zstd xz-utils jq ripgrep lsof
-  tmux procps sqlite3 python3 python3-pip python3-venv)
+  tmux procps sqlite3 python3 python3-pip python3-venv fzf vim-tiny ffmpeg imagemagick
+  # What mise needs to build a Ruby (rbenv's list): Rails projects install Ruby that way.
+  libssl-dev libyaml-dev libffi-dev zlib1g-dev libreadline-dev libgmp-dev)
 missing=()
 for package in "${packages[@]}"; do
   [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2> /dev/null) == installed ]] || missing+=("$package")
@@ -40,8 +42,9 @@ PROFILE
 # Its user's services (the Superego daemon, setup's transient units) run without anyone logged in.
 sudo loginctl enable-linger "$(id -un)"
 
-step "A checkout to push Superego into"
-mkdir -p "$HOME/dev/superego"
-[[ -d $HOME/dev/superego/.git ]] || git -C "$HOME/dev/superego" init -q -b main
-git -C "$HOME/dev/superego" config receive.denyCurrentBranch updateInstead
+step "A checkout to push Superego into, apart from projects' (~/dev)"
+superego="$HOME/.superego-cloud/superego"
+mkdir -p "$superego"
+[[ -d $superego/.git ]] || git -C "$superego" init -q -b main
+git -C "$superego" config receive.denyCurrentBranch updateInstead
 echo "==> Base ready"

@@ -54,10 +54,12 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     if (url.origin !== origin) throw new Error(`${what}: refused to follow ${url.origin}`)
     for (let tries = 0; ; tries++) {
       const response = await fetch(url, {
-        method,
+        method, redirect: 'manual',
         headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
+      // Never followed: the key goes to Cubicle's own address and nowhere else.
+      if (response.status >= 300 && response.status < 400) throw new ProviderError(`Cubicle ${what}: refused a redirect to ${response.headers.get('location') ?? 'elsewhere'}`, response.status, 'redirect')
       if (response.status === 204) return undefined as T
       const text = await response.text()
       let json: any
@@ -73,12 +75,12 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   }
 
   const ref = (id: string) => `/v1/boxes/${encodeURIComponent(id)}`
-  let org: Promise<{ name: string; snapshots: number | null; sizes: string[] }> | undefined
-  const me = () => org ??= request<{ orgs: { name: string; quotas?: { maxSavedSnapshots: number | null; allowedBoxSizes: string[] } }[] }>('who am I', 'GET', '/v1/me')
+  let org: Promise<{ name: string; snapshots: number | null; sizes: string[]; gateway: { host: string; publicKey: string } | null }> | undefined
+  const me = () => org ??= request<{ orgs: { name: string; quotas?: { maxSavedSnapshots: number | null; allowedBoxSizes: string[] } }[]; sshGateway?: { host: string; publicKey: string } }>('who am I', 'GET', '/v1/me')
     .then((m) => {
       const first = m.orgs[0]
       if (!first) throw new Error('Cubicle: this API key belongs to no organization')
-      return { name: first.name, snapshots: first.quotas?.maxSavedSnapshots ?? null, sizes: first.quotas?.allowedBoxSizes ?? SIZES.map((s) => s.id) }
+      return { name: first.name, snapshots: first.quotas?.maxSavedSnapshots ?? null, sizes: first.quotas?.allowedBoxSizes ?? SIZES.map((s) => s.id), gateway: m.sshGateway ?? null }
     })
     .catch((error) => { org = undefined; throw error })
 
@@ -103,11 +105,11 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     }
   }
 
-  async function all<T>(what: string, path: string, query: URLSearchParams): Promise<T[]> {
+  async function all<T>(what: string, path: string, query: URLSearchParams, limit = true): Promise<T[]> {
     const items: T[] = []
     for (let cursor: string | null = null; ;) {
       const q = new URLSearchParams(query)
-      q.set('limit', '200')
+      if (limit) q.set('limit', '200')
       if (cursor) q.set('cursor', cursor)
       const page: Page<T> = await request<Page<T>>(what, 'GET', `${path}?${q}`)
       items.push(...page.items)
@@ -120,9 +122,10 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     name: 'Cubicle',
     sizes: () => SIZES,
     async limits() { const m = await me(); return { snapshots: m.snapshots, sizes: m.sizes } },
+    async hostKey() { return (await me()).gateway },
     async environments() {
       const { name } = await me()
-      const items = await all<{ name: string }>('list environments', `/v1/orgs/${encodeURIComponent(name)}/environments`, new URLSearchParams())
+      const items = await all<{ name: string }>('list environments', `/v1/orgs/${encodeURIComponent(name)}/environments`, new URLSearchParams(), false)
       return items.map((e) => e.name)
     },
     async create(box: NewBox) {
@@ -131,8 +134,10 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
         ...(box.environment ? { environment: box.environment } : {}),
         ...(box.template ? { snapshotId: box.template, includeMemory: false } : { baseImage: IMAGE }),
       }, { 'idempotency-key': box.key })
-      return until(made.id, 'create Box', (b) => b.state === 'running')
+      // As it is now (perhaps still starting): its id is the caller's to keep before waiting on it (`running`).
+      return boxOf(made)
     },
+    running: (id) => until(id, 'start Box', (b) => b.state === 'running'),
     get,
     async list(labels) {
       const q = new URLSearchParams()
@@ -182,7 +187,7 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     },
     async *output(id, command, offset, signal) {
       const url = new URL(`${ref(id)}/commands/${encodeURIComponent(command)}/stdout?offset=${offset}&follow=true`, base)
-      const response = await fetch(url, { headers: { authorization: `Bearer ${key}` }, ...(signal ? { signal } : {}) })
+      const response = await fetch(url, { redirect: 'manual', headers: { authorization: `Bearer ${key}` }, ...(signal ? { signal } : {}) })
       if (!response.ok || !response.body) throw new ProviderError(`Cubicle read output: ${response.status}`, response.status, String(response.status))
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) yield chunk
     },

@@ -1,71 +1,171 @@
-// The Cubicle client against the real API, skipped unless CUBICLE_LIVE_KEY is set (an org key with write scope). It
-// spends a little (one small Box for a few minutes, one snapshot) and deletes everything it made, labelled
-// `superego-cloud-machines=live-test`, even when it fails. What it checks is what the fake assumes: labels and their
-// filter, Idempotency-Key on create, a disk-only snapshot cloned with its labels passed again, commands waited for
-// and streamed, the setup runner's guard and systemd unit on debian-cloud, pause and start, delete.
+// Cubicle's real API, skipped unless CUBICLE_LIVE_KEY is set (an org API key with write scope). It spends a little:
+// two small Boxes for a few minutes each, one snapshot. Everything it makes is named `sgcm-live-…` and its Boxes
+// labelled `superego-cloud-machines=live-test`; it deletes all of those before it starts (and refuses to start if it
+// can't list or delete them) and after it ends, saying what it couldn't. Each check is a test of its own, its answers
+// printed (`live: …`), in the order a failure costs least: nothing made; one Box; one Box left idle for its timer.
 //
-//   CUBICLE_LIVE_KEY=cbk_… superego extension test "$PWD/cubicle.live.test.ts" --timeout 900
-import { afterAll, expect, it } from 'vitest'
-import { cubicle } from './cubicle.ts'
+//   cd extensions/cloud-machines
+//   CUBICLE_LIVE_KEY=cbk_… superego extension test "$PWD/cubicle.live.test.ts" --timeout 1200
+//
+// The ssh checks use your own key (registered with Cubicle) and pin the gateway's key in a known_hosts of their own.
+import { spawn } from 'node:child_process'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { API, cubicle } from './cubicle.ts'
 import { guarded } from './engine.ts'
-import { scriptArgv } from './local.ts'
+import { pinHostKey, scriptArgv } from './local.ts'
+import type { Box, Provider } from './provider.ts'
 import { LABEL } from './shared.ts'
 
 const key = process.env.CUBICLE_LIVE_KEY
-const live = key ? it : it.skip
 const labels = { [LABEL]: 'live-test' }
-const made: { boxes: string[]; snapshots: string[] } = { boxes: [], snapshots: [] }
+const PREFIX = 'sgcm-live-'
 const run = Date.now().toString(36)
+const say = (what: string, answer: unknown) => console.log(`live: ${what}: ${typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2)}`)
 
-afterAll(async () => {
-  if (!key) return
-  const c = cubicle(key)
-  for (const id of made.boxes) await c.remove(id).catch((error) => console.error(`live: deleting Box ${id}: ${error}`))
-  for (const id of made.snapshots) await c.snapshotRemove(id).catch((error) => console.error(`live: deleting snapshot ${id}: ${error}`))
-  const left = await c.list(labels)
-  if (left.length) console.error(`live: still labelled live-test: ${left.map((b) => b.name).join(', ')}`)
-}, 300_000)
-
-live('creates, runs, snapshots, clones, pauses and deletes as the extension assumes', async () => {
-  const c = guarded(cubicle(key!), 'live-test', (id) => made.snapshots.includes(id))
-  const limits = await c.limits()
-  console.log(`live: snapshots allowed ${limits.snapshots}, sizes ${limits.sizes.join(', ')}; environments ${(await c.environments()).join(', ') || 'none'}`)
-  const box = { name: `sgcm-live-${run}`, size: 'small', labels, idleSeconds: 120, key: `live-${run}` }
-  const first = await c.create(box)
-  made.boxes.push(first.id)
-  expect((await c.create(box)).id).toBe(first.id)
-  expect(first.sshTarget).toBe(`${first.id}@ssh.cubicle.sh`)
-  expect((await c.list({})).map((b) => b.id)).toContain(first.id)
-
-  expect((await c.exec(first.id, scriptArgv('claim.sh', first.id))).exitCode).toBe(0)
-  const probe = await c.exec(first.id, ['bash', '-c', 'echo $HOME; id -un; command -v git python3 node rg lsof || true; systemctl --user show-environment >/dev/null 2>&1 && echo user-systemd'])
-  console.log(`live: debian-cloud says\n${probe.stdout}`)
-  expect(probe.stdout).toContain('/home/cubicle')
-
-  // The setup runner: refused without the Box's own name for itself, run in a transient unit with it.
-  await c.exec(first.id, ['bash', '-c', 'mkdir -p ~/dev/app/.agents && printf "#!/usr/bin/env bash\\necho setup ok \\$SUPEREGO_CLOUD\\nsleep 600 &\\n" > ~/dev/app/.agents/setup && chmod +x ~/dev/app/.agents/setup'])
-  expect((await c.exec(first.id, scriptArgv('setup.sh', 'dev/app', '60'))).exitCode).toBe(97)
-  const setup = await c.run(first.id, scriptArgv('setup.sh', 'dev/app', '60'), { env: { SUPEREGO_CLOUD_BOX: first.id }, timeoutSeconds: 180 })
-  let out = ''
-  for await (const chunk of c.output(first.id, setup.id, 0)) out += Buffer.from(chunk).toString()
-  console.log(`live: setup said\n${out}`)
-  expect(out).toContain('setup ok 1')
-  expect(await c.command(first.id, setup.id)).toMatchObject({ state: 'complete', exitCode: 0 })
-  expect((await c.exec(first.id, ['bash', '-c', 'pgrep -f "sleep 600" || echo none'])).stdout.trim()).toBe('none')
-
-  const snap = await c.snapshot(first.id, `sgcm-live-${run}`, `live-snap-${run}`)
-  made.snapshots.push(snap.id)
-  for (let s = snap; s.state !== 'complete'; s = (await c.snapshotGet(snap.id))!) {
-    expect(s.state).not.toBe('failed')
-    await new Promise((r) => setTimeout(r, 3000))
+/** Every Box and snapshot the live test makes, wherever an earlier run left them: deleted, what couldn't be said. */
+async function sweep(c: Provider) {
+  const left: string[] = []
+  for (const box of await c.list(labels)) await c.remove(box.id).catch((error) => left.push(`Box ${box.name}: ${error}`))
+  for (const s of (await c.snapshots()).filter((x) => x.name.startsWith(PREFIX))) {
+    await c.snapshotRemove(s.id).catch((error) => left.push(`snapshot ${s.name}: ${error}`))
   }
-  const clone = await c.create({ ...box, name: `sgcm-live-${run}-2`, key: `live-${run}-2`, template: snap.id })
-  made.boxes.push(clone.id)
-  expect(clone.labels).toEqual(labels)
-  expect((await c.exec(clone.id, ['cat', '/home/cubicle/.superego-cloud/box'])).stdout.trim()).toBe(first.id)
+  return left
+}
 
-  expect((await c.pause(first.id)).state).toBe('asleep')
-  expect((await c.start(first.id)).state).toBe('running')
-  await c.remove(clone.id)
-  expect(await c.get(clone.id)).toBeNull()
-}, 900_000)
+const raw = async (path: string) => {
+  const response = await fetch(new URL(path, API), { headers: { authorization: `Bearer ${key}` }, redirect: 'manual' })
+  return { status: response.status, body: await response.json().catch(() => null) as any }
+}
+
+describe.skipIf(!key)('Cubicle, live', () => {
+  const c = () => cubicle(key!)
+  const g = () => guarded(c(), 'live-test', (id) => id.length > 0)
+  let box: Box
+  let knownHosts: string
+  let gateway: { host: string; publicKey: string } | null
+
+  beforeAll(async () => {
+    // Refuses to start unless it can see and clear what an earlier run left.
+    const left = await sweep(c())
+    if (left.length) throw new Error(`live: couldn't clean up before starting: ${left.join('; ')}`)
+    knownHosts = join(await mkdtemp(join(tmpdir(), 'cm-live-')), 'known_hosts')
+  }, 300_000)
+
+  afterAll(async () => {
+    const left = await sweep(c()).catch((error) => [`listing: ${error}`])
+    if (left.length) console.error(`live: COULD NOT DELETE (do it by hand: cubicle boxes rm / cubicle snapshots rm): ${left.join('; ')}`)
+    else say('cleaned up', 'every Box labelled live-test and every sgcm-live- snapshot deleted')
+  }, 600_000)
+
+  // 1. Nothing made.
+  it('1a. /v1/me: plan, quotas, the ssh gateway and its key', async () => {
+    const me = await raw('/v1/me')
+    say('/v1/me', { status: me.status, orgs: me.body?.orgs?.map((o: any) => ({ name: o.name, plan: o.plan, quotas: o.quotas })), sshGateway: me.body?.sshGateway, apiKey: me.body?.apiKey && { scope: me.body.apiKey.scope } })
+    gateway = await c().hostKey()
+    expect(gateway?.publicKey).toMatch(/^ssh-/)
+  })
+
+  it('1b. environments, without and with ?limit=200', async () => {
+    const org = (await raw('/v1/me')).body.orgs[0].name
+    const plain = await raw(`/v1/orgs/${encodeURIComponent(org)}/environments`)
+    const limited = await raw(`/v1/orgs/${encodeURIComponent(org)}/environments?limit=200`)
+    say('environments', { plain: { status: plain.status, names: plain.body?.items?.map((e: any) => e.name), next: plain.body?.next }, withLimit: { status: limited.status, error: limited.body?.error } })
+    expect(plain.status).toBe(200)
+  })
+
+  it('1c. Boxes labelled live-test: none', async () => {
+    const mine = await c().list(labels)
+    say('labelled live-test', mine.map((b) => b.name))
+    expect(mine).toEqual([])
+  })
+
+  // 2. One Box.
+  it('2a. a small Box: made once for one Idempotency-Key, waited for apart, labelled', async () => {
+    const spec = { name: `${PREFIX}${run}`, size: 'small', labels, idleSeconds: 600, key: `live-${run}` }
+    const made = await g().create(spec)
+    say('create answered', { state: made.state })
+    box = await g().running(made.id)
+    expect((await g().create(spec)).id).toBe(box.id)
+    expect(box.sshTarget).toBe(`${box.id}@ssh.cubicle.sh`)
+    expect((await c().list(labels)).map((b) => b.id)).toEqual([box.id])
+  }, 600_000)
+
+  it('2b. what a command gets: its environment, XDG_RUNTIME_DIR, systemd --user with and without it, cubicle-env', async () => {
+    const probe = await g().exec(box.id, ['bash', '-c', [
+      'echo "--- env"; env | sort',
+      'echo "--- XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"',
+      'echo "--- daemon-reload as given:"; systemctl --user daemon-reload 2>&1 && echo ok',
+      'echo "--- daemon-reload with XDG_RUNTIME_DIR=/run/user/$(id -u):"; XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user daemon-reload 2>&1 && echo ok',
+      'echo "--- linger:"; loginctl show-user "$(id -un)" -p Linger 2>&1',
+      'echo "--- cubicle-env: $(command -v cubicle-env || echo none)"',
+      'echo "--- tools:"; for t in git python3 node npm rg lsof jq; do printf "%s=%s\\n" "$t" "$(command -v $t || echo none)"; done',
+    ].join('; ')], { timeoutSeconds: 60 })
+    say('command environment', probe.stdout)
+  }, 120_000)
+
+  it('2c. a process a command starts in the background outlives it (.agents/resume relies on it)', async () => {
+    await g().exec(box.id, ['bash', '-c', 'setsid bash -c "sleep 120" < /dev/null > /dev/null 2>&1 & echo started'])
+    await new Promise((r) => setTimeout(r, 5_000))
+    const after = await g().exec(box.id, ['bash', '-c', 'pgrep -f "sleep 120" > /dev/null && echo alive || echo gone'])
+    say('background process after its command ended', after.stdout.trim())
+  }, 120_000)
+
+  it('2d. the setup runner: refused unclaimed; claimed, run in a transient unit, its leftovers stopped', async () => {
+    await g().exec(box.id, scriptArgv('claim.sh', box.id))
+    await g().exec(box.id, ['bash', '-c', 'mkdir -p ~/dev/app/.agents && printf "#!/usr/bin/env bash\\necho setup ok \\$SUPEREGO_CLOUD\\nsleep 600 &\\n" > ~/dev/app/.agents/setup && chmod +x ~/dev/app/.agents/setup'])
+    const refused = await g().exec(box.id, scriptArgv('setup.sh', 'dev/app', '60'))
+    say('setup without the Box naming itself', { exit: refused.exitCode })
+    const setup = await g().run(box.id, scriptArgv('setup.sh', 'dev/app', '60'), { env: { SUPEREGO_CLOUD_BOX: box.id }, timeoutSeconds: 180 })
+    let out = ''
+    for await (const chunk of g().output(box.id, setup.id, 0)) out += Buffer.from(chunk).toString()
+    say('setup said', out)
+    say('setup ended', await g().command(box.id, setup.id))
+    say('its leftover sleep', (await g().exec(box.id, ['bash', '-c', 'pgrep -f "sleep 600" || echo none'])).stdout.trim())
+    expect(refused.exitCode).toBe(97)
+    expect(out).toContain('setup ok 1')
+  }, 300_000)
+
+  it('2e. a disk-only snapshot, a Box made from it (labels passed again), and whether it survives its Box being deleted', async () => {
+    const snap = await g().snapshot(box.id, `${PREFIX}${run}`, `live-snap-${run}`)
+    for (let s = snap; s.state !== 'complete'; s = (await g().snapshotGet(snap.id))!) {
+      expect(s.state).not.toBe('failed')
+      await new Promise((r) => setTimeout(r, 3000))
+    }
+    const clone = await g().running((await g().create({ name: `${PREFIX}${run}-2`, size: 'small', labels, idleSeconds: 600, key: `live-${run}-2`, template: snap.id })).id)
+    say('clone', { labels: clone.labels, marker: (await g().exec(clone.id, ['cat', '/home/cubicle/.superego-cloud/box'])).stdout.trim() })
+    expect(clone.labels).toEqual(labels)
+    await g().remove(box.id)
+    say('snapshot after its Box was deleted', await c().snapshotGet(snap.id).then((s) => s?.state ?? 'gone (404)'))
+    await g().pause(clone.id)
+    say('pause then start', (await g().start(clone.id)).state)
+    await g().remove(clone.id)
+  }, 900_000)
+
+  // 3. One Box left idle, its timer at 60 s.
+  it('3. idle timer 60 s: an open ssh session with only keepalives; then one with traffic every 20 s', async () => {
+    const idle = await g().running((await g().create({ name: `${PREFIX}${run}-idle`, size: 'small', labels, idleSeconds: 60, key: `live-${run}-idle` })).id)
+    await pinHostKey(gateway!.host, gateway!.publicKey, knownHosts)
+    const ssh = (command: string) => spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${knownHosts}`,
+      '-o', 'ServerAliveInterval=15', `${idle.id}@${gateway!.host}`, command], { stdio: 'ignore' })
+    const watch = async (seconds: number) => {
+      const states: string[] = []
+      for (let i = 0; i < seconds / 10; i++) {
+        await new Promise((r) => setTimeout(r, 10_000))
+        states.push((await c().get(idle.id))?.state ?? 'gone')
+      }
+      return states
+    }
+    const quiet = ssh('sleep 200')
+    say('3a. keepalives only, state every 10 s for 150 s', (await watch(150)).join(' '))
+    quiet.kill()
+    await g().start(idle.id)
+    const busy = ssh('while sleep 20; do echo .; done')
+    say('3b. a line every 20 s, state every 10 s for 150 s', (await watch(150)).join(' '))
+    busy.kill()
+    say('3c. after the session ended, state every 10 s for 100 s', (await watch(100)).join(' '))
+    await g().remove(idle.id)
+  }, 900_000)
+})

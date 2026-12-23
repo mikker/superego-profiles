@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# What a checkout has that isn't landed: branches whose work is in neither main nor a mirror of another machine's main
-# (refs/superego/mirrors/*), and worktrees with uncommitted changes. One line of JSON: {"branches": [...], "dirty": [...]}.
-# Args: the checkout (from home).
+# What a checkout has that isn't landed: branches whose work is in neither its base branch (the one pushed to it) nor
+# a mirror of another machine's main (refs/superego/mirrors/*), and worktrees with uncommitted changes; and how many
+# people are logged in over ssh with a terminal (Superego's own link has none). One line of JSON:
+# {"branches": [...], "dirty": [...], "sessions": n}. Args: the checkout (from home), its base branch.
 set -uo pipefail
-repo="$HOME/$1"
-if ! cd "$repo" 2> /dev/null || ! git rev-parse --git-dir > /dev/null 2>&1; then echo '{"branches":[],"dirty":[]}'; exit 0; fi
-mapfile -t bases < <(git for-each-ref --format='%(refname)' refs/heads/main refs/heads/master refs/superego/mirrors)
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+repo="$HOME/$1" base=${2:-main}
+sessions=$(who 2> /dev/null | wc -l)
+if ! cd "$repo" 2> /dev/null || ! git rev-parse --git-dir > /dev/null 2>&1; then echo "{\"branches\":[],\"dirty\":[],\"sessions\":$sessions}"; exit 0; fi
+mapfile -t bases < <(git for-each-ref --format='%(refname)' "refs/heads/$base" refs/heads/main refs/heads/master refs/superego/mirrors)
 branches=() dirty=()
 while IFS= read -r branch; do
-  [[ $branch == main || $branch == master ]] && continue
+  [[ $branch == "$base" || $branch == main || $branch == master ]] && continue
   landed=
   for base in "${bases[@]}"; do
     if git merge-base --is-ancestor "refs/heads/$branch" "$base" 2> /dev/null; then landed=1; break; fi
@@ -19,5 +22,5 @@ while IFS= read -r tree; do
   [[ -d $tree && -n $(git -C "$tree" status --porcelain 2> /dev/null) ]] && dirty+=("$tree")
 done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
 python3 -c 'import json, sys
-n = int(sys.argv[1])
-print(json.dumps({"branches": sys.argv[2:2 + n], "dirty": sys.argv[2 + n:]}))' "${#branches[@]}" "${branches[@]}" "${dirty[@]}"
+s, n = int(sys.argv[1]), int(sys.argv[2])
+print(json.dumps({"branches": sys.argv[3:3 + n], "dirty": sys.argv[3 + n:], "sessions": s}))' "$sessions" "${#branches[@]}" "${branches[@]}" "${dirty[@]}"
