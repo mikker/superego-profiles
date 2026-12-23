@@ -40,7 +40,8 @@ const toBox = (b: CubicleBox, homeOf?: (id: string) => string): Box => ({
 const snapshotOf = (s: CubicleSnapshot): Snapshot => ({ id: s.id, name: s.name, state: s.state, size: s.size, failure: s.failure, createdAt: Date.parse(s.createdAt) })
 
 /** `homeOf`: where a Box's home is, for a stand-in whose Boxes are folders here. */
-export type CubicleOptions = { base?: string; pollMs?: number; settleMs?: number; homeOf?: (id: string) => string }
+/** `busyMs`: how long a Box busy snapshotting is waited out before asking again (3 s). */
+export type CubicleOptions = { base?: string; pollMs?: number; settleMs?: number; busyMs?: number; homeOf?: (id: string) => string }
 
 export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   const base = options.base ?? API
@@ -68,7 +69,7 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
       const error = json?.error as { code?: string; message?: string; reason?: string; retryAfterSeconds?: number } | undefined
       // Rate limits: always waited out (repeated 429s block the address for an hour); a Box busy snapshotting, later.
       if (response.status === 429 && tries < 5) { await sleep((error?.retryAfterSeconds ?? 5) * 1000); continue }
-      if (response.status === 409 && (error?.reason === 'retry' || error?.reason === 'box_busy') && tries < 10) { await sleep(error.reason === 'retry' ? 200 : 3_000); continue }
+      if (response.status === 409 && (error?.reason === 'retry' || error?.reason === 'box_busy') && tries < 10) { await sleep(error.reason === 'retry' ? 200 : options.busyMs ?? 3_000); continue }
       throw new ProviderError(`Cubicle ${what}: ${response.status} ${error?.code ?? response.statusText}${error?.message ? `: ${error.message}` : ''}`,
         response.status, error?.code ?? String(response.status), error?.reason)
     }

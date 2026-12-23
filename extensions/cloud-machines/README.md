@@ -125,6 +125,12 @@ cd extensions/cloud-machines
 superego extension test "$PWD"
 ```
 
+The Box's scripts are Debian's (setsid, `tail --pid`, GNU timeout, bash 4, systemd): their own tests
+(`scripts.test.ts`) run on Linux and are skipped elsewhere. Everything else runs on a Mac too: there the stand-in
+Boxes run portable stand-ins of the runners (`fake-runners.ts`: the same arguments, guard, exit codes and logs). To
+try that on Linux: `CM_AS_MAC=1 superego extension test "$PWD"` (stand-ins, setsid and timeout hidden from the Box's
+PATH, the scripts' tests skipped).
+
 Against the real API (spends a few cents; deletes what it made):
 
 ```sh

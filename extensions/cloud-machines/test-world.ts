@@ -3,7 +3,7 @@
 // list (the links it adds, enables and disables; the threads a machine shows). Creation step by step, setup and its
 // failure, templates, retry and delete, sleep and wake, finished lanes, daemon restarts, and where the key goes.
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -23,7 +23,8 @@ export const git = (dir: string, ...args: string[]) => sh('git', ['-C', dir, '-c
 
 /** A repository with one commit of `files`, on main. */
 export async function repo(files: Record<string, string>, executable: string[] = []) {
-  const dir = await mkdtemp(join(tmpdir(), 'cm-repo-'))
+  // Its real path: a Mac's temporary folder is under a link, and git and pwd say the real one.
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'cm-repo-')))
   await git(dir, 'init', '-q', '-b', 'main')
   for (const [name, text] of Object.entries(files)) {
     await mkdir(join(dir, name, '..'), { recursive: true })
@@ -126,7 +127,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   const handle: { engine?: Engine } = {}
   const knownHosts = options.knownHosts ?? join(await mkdtemp(join(tmpdir(), 'cm-ssh-')), 'known_hosts')
   const extension = cloudMachinesExtension({
-    cubicle: { base: fake.base, pollMs: 10, homeOf: fake.homeOf },
+    cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
     timing: { tickMs: 60, pollMs: 20, connectMs: options.connectMs ?? 3_000, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     engine: (e) => { handle.engine = e },

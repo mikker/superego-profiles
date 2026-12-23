@@ -10,11 +10,12 @@
 // snapshot is pending a while, and the Box is `409 box_busy` meanwhile; a reused Idempotency-Key with another body is
 // `409 idempotency_conflict`; `fault()` makes the next call to a route fail as Cubicle can (`503 capacity`).
 import { spawn, type ChildProcess } from 'node:child_process'
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { boxScriptsRun, STAND_INS } from './fake-runners.ts'
 
 export type Seen = { method: string; path: string; auth?: string; key?: string; body?: any }
 type State = 'creating' | 'starting' | 'running' | 'pausing' | 'paused' | 'deleting' | 'failed'
@@ -25,12 +26,14 @@ export type FakeBox = {
 }
 type FakeCommand = {
   id: string; box: string; argv: string[]; state: 'pending' | 'running' | 'complete' | 'timeout' | 'cancelled' | 'failed'
-  exitCode: number | null; failure: string | null; out: Buffer[]; listeners: Set<() => void>; child?: ChildProcess; createdAt: string
+  exitCode: number | null; failure: string | null; out: Buffer[]; listeners: Set<() => void>; child?: ChildProcess; stop?: AbortController; createdAt: string
 }
 type FakeSnapshot = { id: string; name: string; state: 'pending' | 'complete' | 'failed'; size: string; box: string; dir: string; createdAt: string; failure: string | null }
 
 /** What a script does here instead of running: given the Box, its args and a writer for its output; its exit code. */
-export type Script = (box: FakeBox, args: string[], say: (text: string) => void) => number | Promise<number>
+export type Script = (box: FakeBox, args: string[], say: (text: string) => void, context: ScriptContext) => number | Promise<number>
+/** What a script is run with: the command's environment, as Cubicle gives it, and its end (paused, cancelled, at its limit). */
+export type ScriptContext = { env: Record<string, string>; signal: AbortSignal }
 
 export type FakeOptions = {
   key: string
@@ -46,6 +49,12 @@ export type FakeOptions = {
   snapshotMs?: number
   /** How long a `wait: true` request waits before answering 202 (Cubicle: 60 s). */
   waitMs?: number
+  /**
+   * The runners as portable stand-ins (fake-runners.ts) rather than the Box's own scripts, which need Debian's tools:
+   * where those can't run (a Mac), unless said. Then the Box's PATH hides setsid and timeout too, so a real script
+   * that would need them fails here as it would there.
+   */
+  standIns?: boolean
 }
 
 export type Fault = { route: 'create' | 'start' | 'pause' | 'delete' | 'snapshot' | 'command'; status: number; code: string; reason?: string; message?: string }
@@ -74,7 +83,14 @@ echo "superego stub: $*" >> "$HOME/superego.calls"
 `
 
 export async function fakeCubicle(options: FakeOptions) {
-  const root = await mkdtemp(join(tmpdir(), 'fake-cubicle-'))
+  // Its real path (a Mac's temporary folder is under a link): the path git and pwd say is the one Boxes are known by.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'fake-cubicle-')))
+  const standIns = options.standIns ?? !boxScriptsRun
+  const hidden = join(root, '.hidden')
+  if (standIns) {
+    await mkdir(hidden, { recursive: true })
+    for (const tool of ['setsid', 'timeout']) await writeFile(join(hidden, tool), `#!/bin/sh\necho "${tool}: not here" >&2\nexit 127\n`, { mode: 0o755 })
+  }
   const seen: Seen[] = []
   const boxes = new Map<string, FakeBox>()
   const commands = new Map<string, FakeCommand>()
@@ -108,7 +124,11 @@ export async function fakeCubicle(options: FakeOptions) {
     return done()
   }
   const environments = options.environments ?? {}
-  const scripts: Record<string, Script> = { ...options.scripts }
+  const scripts: Record<string, Script> = { ...(standIns ? STAND_INS : {}), ...options.scripts }
+  const envOf = (box: FakeBox, env: Record<string, string>) => ({
+    HOME: box.home, USER: 'cubicle', LANG: 'C.UTF-8', PATH: `${standIns ? `${hidden}:` : ''}/usr/local/bin:/usr/bin:/bin`,
+    ...options.env, ...environments[box.environment ?? ''], ...env,
+  })
   /** Held before a command of that script runs (a test's way to stop the world mid-step). */
   const gates = new Map<string, Promise<void>>()
   const sizes = options.sizes ?? ['small', 'default']
@@ -160,17 +180,21 @@ export async function fakeCubicle(options: FakeOptions) {
     if (c.state !== 'running') return
     const script = scripts[name]
     if (script) {
+      c.stop = new AbortController()
+      const timer = setTimeout(() => { c.stop?.abort(); finish(c, 'timeout', null, `timed out after ${timeoutSeconds}s`) }, timeoutSeconds * 1000)
       try {
-        finish(c, 'complete', await script(box, c.argv.slice(4), (text) => emit(c, text)))
+        finish(c, 'complete', await script(box, c.argv.slice(4), (text) => emit(c, text), { env: envOf(box, env), signal: c.stop.signal }))
       } catch (error) {
         emit(c, String(error))
         finish(c, 'complete', 1)
+      } finally {
+        clearTimeout(timer)
       }
       return
     }
     const child = spawn(c.argv[0]!, c.argv.slice(1), {
       cwd: box.home,
-      env: { HOME: box.home, USER: 'cubicle', LANG: 'C.UTF-8', PATH: '/usr/local/bin:/usr/bin:/bin', ...options.env, ...environments[box.environment ?? ''], ...env },
+      env: envOf(box, env),
       stdio: ['ignore', 'pipe', 'pipe'], detached: true,
     })
     c.child = child
@@ -180,10 +204,16 @@ export async function fakeCubicle(options: FakeOptions) {
     child.on('close', (code) => { clearTimeout(timer); finish(c, 'complete', code ?? 1) })
   }
 
+  /** A command's process (or stand-in) stopped. */
+  const end = (c: FakeCommand) => {
+    c.stop?.abort()
+    if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+  }
+
   const stopCommands = (box: string, why: string) => {
     for (const c of commands.values()) {
       if (c.box !== box || (c.state !== 'running' && c.state !== 'pending')) continue
-      if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+      end(c)
       finish(c, 'failed', null, why)
     }
   }
@@ -348,7 +378,7 @@ export async function fakeCubicle(options: FakeOptions) {
       const c = commands.get(cmd ?? '')
       if (!c || c.box !== box.id) return fail(res, 404, 'not_found', 'No such command')
       if (leaf === 'cancel') {
-        if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+        end(c)
         finish(c, 'cancelled', null, 'cancelled')
         return json(res, 202, commandJson(c))
       }
@@ -399,9 +429,13 @@ export async function fakeCubicle(options: FakeOptions) {
     /** An ssh connection to it (Superego's link, a push): Cubicle's gateway starts a paused Box. */
     connect(id: string) { const b = boxes.get(id); if (b && b.state === 'paused') { b.state = 'running'; b.expiresAt = null } },
     homeOf: (id: string) => join(root, id),
+    /** Whether the runners are stand-ins here. */
+    standIns,
+    /** A command ended at its time limit, as Cubicle ends one. */
+    limit(id: string) { const c = commands.get(id); if (c) { end(c); finish(c, 'timeout', null, 'timed out') } },
     commandsOf: (box: string) => [...commands.values()].filter((c) => c.box === box),
     async close() {
-      for (const c of commands.values()) if (c.child?.pid) { try { process.kill(-c.child.pid, 'SIGKILL') } catch { /* gone */ } }
+      for (const c of commands.values()) end(c)
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await rm(root, { recursive: true, force: true })

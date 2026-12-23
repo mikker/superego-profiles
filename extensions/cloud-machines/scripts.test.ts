@@ -6,7 +6,8 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { boxScriptsRun } from './fake-runners.ts'
 import { scriptArgv } from './local.ts'
 
 const sh = promisify(execFile)
@@ -38,7 +39,11 @@ async function project(setup?: string, resume?: string) {
 const claim = async (id = 'box-1') => { await run(scriptArgv('claim.sh', id)) }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
 
-it('refuses to run setup anywhere cloud-machines didn’t claim: no mark, another Box’s mark, or no guard at all', async () => {
+
+// They're Debian's: setsid, `tail --pid`, GNU timeout, bash 4's mapfile, systemd. Elsewhere (a Mac) they're skipped,
+// and the engine's tests run on portable stand-ins of them (fake-runners.ts).
+describe.skipIf(!boxScriptsRun)('the Box’s scripts, in bash (Debian only: they need setsid, tail --pid, GNU timeout, bash 4, systemd)', () => {
+  it('refuses to run setup anywhere cloud-machines didn’t claim: no mark, another Box’s mark, or no guard at all', async () => {
   await project('#!/usr/bin/env bash\ntouch "$HOME/ran"\n')
   const unclaimed = await run(scriptArgv('setup.sh', 'dev/app', '60'), { SUPEREGO_CLOUD_BOX: 'box-1' })
   expect(unclaimed.code).toBe(97)
@@ -56,7 +61,7 @@ it('refuses to run setup anywhere cloud-machines didn’t claim: no mark, anothe
   await expect(readFile(join(home, 'ran'))).rejects.toThrow()
 })
 
-it('runs setup from the repository root with the environment, PATH with ~/.local/bin and SUPEREGO_CLOUD=1, not AMP_ORB, and stops what it leaves', async () => {
+  it('runs setup from the repository root with the environment, PATH with ~/.local/bin and SUPEREGO_CLOUD=1, not AMP_ORB, and stops what it leaves', async () => {
   const repo = await project(`#!/usr/bin/env bash
 set -euo pipefail
 echo "in $(pwd)"
@@ -81,7 +86,7 @@ echo "done"
   expect(alive(left)).toBe(false)
 })
 
-it('says why a setup failed, and stops one at its limit', async () => {
+  it('says why a setup failed, and stops one at its limit', async () => {
   await project('#!/usr/bin/env bash\necho "Add RAILS_MASTER_KEY" >&2\nexit 1\n')
   await claim()
   const failed = await run(scriptArgv('setup.sh', 'dev/app', '60'), { SUPEREGO_CLOUD_BOX: 'box-1' })
@@ -96,7 +101,7 @@ it('says why a setup failed, and stops one at its limit', async () => {
   expect(slow.out).toContain('setup stopped after 0 minutes')
 }, 30_000)
 
-it('says so when there is no .agents/setup, or it isn’t executable', async () => {
+  it('says so when there is no .agents/setup, or it isn’t executable', async () => {
   await project()
   await claim()
   const none = await run(scriptArgv('setup.sh', 'dev/app', '60'), { SUPEREGO_CLOUD_BOX: 'box-1' })
@@ -107,7 +112,7 @@ it('says so when there is no .agents/setup, or it isn’t executable', async () 
   expect(plain.code).toBe(96)
 })
 
-it('runs setup in a transient systemd unit where the user has systemd, and stops what it leaves there too', async () => {
+  it('runs setup in a transient systemd unit where the user has systemd, and stops what it leaves there too', async () => {
   const systemd = await sh('systemctl', ['--user', 'show-environment']).then(() => true, () => false)
   if (!systemd) return
   await project('#!/usr/bin/env bash\nsetsid sleep 302 < /dev/null > /dev/null 2>&1 &\necho $! > "$HOME/left.pid"\necho "unit ok $SUPEREGO_CLOUD"\n')
@@ -125,7 +130,7 @@ it('runs setup in a transient systemd unit where the user has systemd, and stops
   expect(alive(left)).toBe(false)
 }, 30_000)
 
-it('waits for .agents/resume up to its limit, then lets it carry on; says how it ended', async () => {
+  it('waits for .agents/resume up to its limit, then lets it carry on; says how it ended', async () => {
   await project(undefined, '#!/usr/bin/env bash\necho resumed\nexit 3\n')
   await claim()
   const quick = await run(scriptArgv('resume.sh', 'dev/app', '5'), { SUPEREGO_CLOUD_BOX: 'box-1' })
@@ -142,7 +147,7 @@ it('waits for .agents/resume up to its limit, then lets it carry on; says how it
   expect(check.out).toContain('later')
 }, 15_000)
 
-it('keeps awake while a thread works, and ends once none has for a while', async () => {
+  it('keeps awake while a thread works, and ends once none has for a while', async () => {
   await mkdir(join(home, '.local', 'bin'), { recursive: true })
   await writeFile(join(home, '.local', 'bin', 'superego'), '#!/usr/bin/env bash\n[[ $* == *--snoozed* ]] && { echo "[]"; exit 0; }\ncat "$HOME/threads.json"\n', { mode: 0o755 })
   await writeFile(join(home, 'threads.json'), JSON.stringify([{ id: '1', title: 'x "working"', status: { state: 'working' } }]))
@@ -156,7 +161,7 @@ it('keeps awake while a thread works, and ends once none has for a while', async
   expect(r.ms).toBeGreaterThan(4_000)
 }, 20_000)
 
-it('names the branches whose work isn’t landed and the worktrees with uncommitted changes', async () => {
+  it('names the branches whose work isn’t landed and the worktrees with uncommitted changes', async () => {
   const repo = join(home, 'dev', 'app')
   await mkdir(repo, { recursive: true })
   const git = (...args: string[]) => sh('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
@@ -176,7 +181,7 @@ it('names the branches whose work isn’t landed and the worktrees with uncommit
   expect(JSON.parse(r.out.trim())).toEqual({ branches: ['lane'], dirty: [join(home, 'wt')], sessions: 0 })
 })
 
-it('B3: makes Superego’s service with no login session (XDG_RUNTIME_DIR), its command wrapped in cubicle-env so it gets the environment', async () => {
+  it('B3: makes Superego’s service with no login session (XDG_RUNTIME_DIR), its command wrapped in cubicle-env so it gets the environment', async () => {
   const bin = join(home, '.local', 'bin')
   const units = join(home, '.config', 'systemd', 'user')
   await mkdir(bin, { recursive: true })
@@ -194,14 +199,14 @@ it('B3: makes Superego’s service with no login session (XDG_RUNTIME_DIR), its 
     .toBe(`[Service]\nExecStart=\nExecStart=${join(bin, 'cubicle-env')} -- /home/cubicle/.local/bin/superego daemon run\n`)
 })
 
-it('B3: the runners find systemd’s user manager with no login session', async () => {
+  it('B3: the runners find systemd’s user manager with no login session', async () => {
   await project('#!/usr/bin/env bash\necho "runtime=$XDG_RUNTIME_DIR"\n')
   await claim()
   const r = await run(scriptArgv('setup.sh', 'dev/app', '60'), { SUPEREGO_CLOUD_BOX: 'box-1' })
   expect(r.out).toContain(`runtime=/run/user/${process.getuid?.()}`)
 })
 
-it('13: keep-awake gives a Superego that doesn’t answer up as nothing working', async () => {
+  it('13: keep-awake gives a Superego that doesn’t answer up as nothing working', async () => {
   await mkdir(join(home, '.local', 'bin'), { recursive: true })
   await writeFile(join(home, '.local', 'bin', 'superego'), '#!/usr/bin/env bash\nsleep 60\n', { mode: 0o755 })
   const r = await run(scriptArgv('keep-awake.sh', '1', '1', '1'))
@@ -210,7 +215,7 @@ it('13: keep-awake gives a Superego that doesn’t answer up as nothing working'
   expect(r.ms).toBeLessThan(15_000)
 }, 20_000)
 
-it('work.sh: a checkout pushed from a feature branch has that as its base, and someone logged in is counted', async () => {
+  it('work.sh: a checkout pushed from a feature branch has that as its base, and someone logged in is counted', async () => {
   const repo = join(home, 'dev', 'app')
   await mkdir(repo, { recursive: true })
   const git = (...args: string[]) => sh('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
@@ -220,4 +225,5 @@ it('work.sh: a checkout pushed from a feature branch has that as its base, and s
   await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\necho "me pts/0"\n', { mode: 0o755 })
   const r = await run(scriptArgv('work.sh', 'dev/app', 'feat-x'))
   expect(JSON.parse(r.out.trim())).toEqual({ branches: [], dirty: [], sessions: 1 })
+})
 })
