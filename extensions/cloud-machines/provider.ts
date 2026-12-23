@@ -37,6 +37,9 @@ export type Snapshot = { id: string; name: string; state: 'pending' | 'complete'
 
 export type Size = { id: string; label: string; dollarsPerHour: number }
 
+/** A named set of variables: what they're called, never what they hold. */
+export type Environment = { name: string; variables: string[] }
+
 export type NewBox = {
   name: string
   size: string
@@ -45,7 +48,10 @@ export type NewBox = {
   /** A snapshot to start from (disk only); else the provider's plain image. */
   template?: string
   idleSeconds: number
-  /** Retrying with the same key makes one Box. */
+  /**
+   * Asked again with the same key and the same everything, it's the Box made before, never a second: how what became
+   * of a create whose answer never came (`ProviderError.unsettled`) is found out.
+   */
   key: string
 }
 
@@ -54,7 +60,7 @@ export interface Provider {
   sizes(): Size[]
   /** What this account may have at once: snapshots saved (null: no limit). */
   limits(): Promise<{ snapshots: number | null; sizes: string[] }>
-  environments(): Promise<string[]>
+  environments(): Promise<Environment[]>
   /** The ssh gateway's host and its public key (`ssh-ed25519 AAAA…`), to pin before the first connection; null if not said. */
   hostKey(): Promise<{ host: string; publicKey: string } | null>
   /** Made (or, with the same key, the one made before), as it is now: perhaps still starting. Wait with `running`. */
@@ -83,11 +89,15 @@ export interface Provider {
   snapshots(): Promise<Snapshot[]>
 }
 
-/** A provider's failure: `code` its own word for it (`quota_exceeded`, `not_found`), `status` the HTTP one. */
+/**
+ * A provider's failure: `code` its own word for it (`quota_exceeded`, `not_found`), `status` the HTTP one (0: no
+ * answer came). `unsettled`: what was asked may have been done all the same.
+ */
 export class ProviderError extends Error {
   readonly status: number
   readonly code: string
   readonly reason: string | undefined
+  get unsettled() { return this.status === 0 || (this.status >= 500 && this.code !== 'capacity' && this.code !== 'unavailable') }
   constructor(message: string, status: number, code: string, reason?: string) {
     super(message)
     this.status = status

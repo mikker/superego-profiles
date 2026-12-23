@@ -17,6 +17,8 @@ export const SIZES: Size[] = [
 
 const IMAGE = 'debian-cloud'
 const HOME = '/home/cubicle'
+/** No answer in this long, none is waited for: past the minute (and a half, for a command) Cubicle itself waits. */
+const ANSWER_MS = 120_000
 
 type CubicleBox = {
   id: string; name: string; size: string; state: string; labels: Record<string, string>; environment: string | null
@@ -41,7 +43,7 @@ const snapshotOf = (s: CubicleSnapshot): Snapshot => ({ id: s.id, name: s.name, 
 
 /** `homeOf`: where a Box's home is, for a stand-in whose Boxes are folders here. */
 /** `busyMs`: how long a Box busy snapshotting is waited out before asking again (3 s). */
-export type CubicleOptions = { base?: string; pollMs?: number; settleMs?: number; busyMs?: number; homeOf?: (id: string) => string }
+export type CubicleOptions = { base?: string; answerMs?: number; pollMs?: number; settleMs?: number; busyMs?: number; homeOf?: (id: string) => string }
 
 export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   const base = options.base ?? API
@@ -54,15 +56,22 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     const url = new URL(path, base)
     if (url.origin !== origin) throw new Error(`${what}: refused to follow ${url.origin}`)
     for (let tries = 0; ; tries++) {
-      const response = await fetch(url, {
-        method, redirect: 'manual',
-        headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      })
+      let response: Response
+      let text: string
+      try {
+        response = await fetch(url, {
+          method, redirect: 'manual', signal: AbortSignal.timeout(options.answerMs ?? ANSWER_MS),
+          headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        })
+        text = await response.text()
+      } catch (error) {
+        const { message, cause } = error as Error & { cause?: { code?: string } }
+        throw new ProviderError(`Cubicle ${what}: no answer (${cause?.code ?? message})`, 0, 'no_answer')
+      }
       // Never followed: the key goes to Cubicle's own address and nowhere else.
       if (response.status >= 300 && response.status < 400) throw new ProviderError(`Cubicle ${what}: refused a redirect to ${response.headers.get('location') ?? 'elsewhere'}`, response.status, 'redirect')
       if (response.status === 204) return undefined as T
-      const text = await response.text()
       let json: any
       try { json = text ? JSON.parse(text) : undefined } catch { json = undefined }
       if (response.ok) return json as T
@@ -126,8 +135,9 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     async hostKey() { return (await me()).gateway },
     async environments() {
       const { name } = await me()
-      const items = await all<{ name: string }>('list environments', `/v1/orgs/${encodeURIComponent(name)}/environments`, new URLSearchParams(), false)
-      return items.map((e) => e.name)
+      const items = await all<{ name: string; variables: { name: string }[] }>('list environments', `/v1/orgs/${encodeURIComponent(name)}/environments`, new URLSearchParams(), false)
+      // Cubicle gives the value of a variable that isn't marked secret with its name: it goes no further than this.
+      return items.map((e) => ({ name: e.name, variables: e.variables.map((v) => v.name) }))
     },
     async create(box: NewBox) {
       const made = await request<CubicleBox>('create Box', 'POST', '/v1/boxes', {
@@ -153,7 +163,11 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
     },
     async pause(id) {
       await request('pause Box', 'POST', `${ref(id)}/pause`, { wait: true })
-      return until(id, 'pause Box', (b) => b.state === 'asleep')
+      return until(id, 'pause Box', (b) => {
+        // Its memory couldn't be saved: it runs on, and costs, while Cubicle tries again by itself.
+        if (b.state === 'running' && b.failure) throw new ProviderError(`Cubicle pause Box: it still runs: ${b.failure}`, 409, 'pause_failed')
+        return b.state === 'asleep'
+      })
     },
     async remove(id) {
       try {

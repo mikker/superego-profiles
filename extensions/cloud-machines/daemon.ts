@@ -152,7 +152,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     try {
       const p = await provider()
       const [envs, limits] = await Promise.all([p.environments(), p.limits()])
-      environments = envs
+      environments = envs.map((e) => e.name)
       sizes = SIZES.filter((s) => limits.sizes.includes(s.id))
     } catch (error) {
       problem = message(error)

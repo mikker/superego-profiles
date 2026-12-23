@@ -32,6 +32,8 @@ provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API
   refusals say what to do (no room right now: Retry later; billing; plan limits).
 - **Environment**: its variables reach login shells and commands there, and Superego's daemon, which
   reads its login shell's as it starts. A variable changed later reaches it once it's restarted.
+  Of its variables only the names are read here (Cubicle lists them without the values of those marked secret; the
+  value of one that isn't is dropped as it arrives).
 - **Labels**: every Box it makes carries `superego-cloud-machines=<this machine's id>`. It lists, sleeps, wakes, runs
   commands in and deletes only those; a snapshot only if it's one of its own templates.
 - **Sleep**: Cubicle's idle timer is on (the setting). Cubicle doesn't count an agent's own work as activity, so while
@@ -46,7 +48,8 @@ provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API
   your computer sleeps is still there when it wakes: the machine is never disabled before a finished lane has been
   seen by this daemon for a grace period, and it stays up while the lane's branch waits to be landed, for at most two
   hours; then it sleeps, its row saying a branch waits (Wake it to land).
-- **Deletion**: Cubicle deletes a pay-as-you-go Box paused for 14 days. A sleeping machine with unlanded branches or
+- **Deletion**: Cubicle deletes a pay-as-you-go Box paused for 14 days. Started and paused again, it has 14 days
+  from then (checked live; pausing one that's paused changes nothing, and the date is said some seconds after a pause). A sleeping machine with unlanded branches or
   uncommitted worktrees, or whose work wasn't checked before it slept, is warned about three days before. Delete says
   what isn't landed (and as of when), and what works or waits on you there, before it goes.
 - **Cost**: each machine's cost so far, estimated from the time it was seen awake at Cubicle's rate for its size.

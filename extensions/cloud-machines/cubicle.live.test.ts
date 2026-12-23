@@ -74,6 +74,9 @@ describe.skipIf(!key)('Cubicle, live', () => {
     const limited = await raw(`/v1/orgs/${encodeURIComponent(org)}/environments?limit=200`)
     say('environments', { plain: { status: plain.status, names: plain.body?.items?.map((e: any) => e.name), next: plain.body?.next }, withLimit: { status: limited.status, error: limited.body?.error } })
     expect(plain.status).toBe(200)
+    // Their variables' names, and no value of one marked secret.
+    say('as the client gives them', await c().environments())
+    for (const v of plain.body.items.flatMap((e: any) => e.variables)) { if (v.secret) expect(v).not.toHaveProperty('value') }
   })
 
   it('1c. Boxes labelled live-test: none', async () => {
@@ -149,6 +152,36 @@ describe.skipIf(!key)('Cubicle, live', () => {
     say('pause then start', (await g().start(clone.id)).state)
     await g().remove(clone.id)
   }, 900_000)
+
+  it('2f. a short start and pause put off the day a paused Box is deleted', async () => {
+    const spec = { name: `${PREFIX}${run}-rest`, size: 'small', labels, idleSeconds: 600, key: `live-${run}-rest` }
+    const { id } = await g().running((await g().create(spec)).id)
+    // Said some seconds after the pause, not with it.
+    const expiry = async () => {
+      for (let i = 0; i < 30; i++) {
+        const at = (await c().get(id))?.expiresAt
+        if (at) return at
+        await new Promise((r) => setTimeout(r, 3_000))
+      }
+      throw new Error('no expiresAt 90 s after the pause')
+    }
+    await g().pause(id)
+    const first = await expiry()
+    await new Promise((r) => setTimeout(r, 30_000))
+    await g().pause(id)
+    const again = await expiry()
+    const started = await g().start(id)
+    await g().pause(id)
+    const second = await expiry()
+    say('deleted at', { paused: new Date(first), pausedAgain: new Date(again), started: started.expiresAt, afterStartAndPause: new Date(second) })
+    expect(again).toBe(first)
+    expect(started.expiresAt).toBeNull()
+    expect(second).toBeGreaterThan(first + 20_000)
+    await g().remove(id)
+    // The key that made it answers with the one that went, never another.
+    say('its key once it is deleted', (await g().create(spec)).state)
+    expect(await c().list(labels)).toEqual([])
+  }, 600_000)
 
   // 3. One Box left idle, its timer at 60 s.
   it('3. idle timer 60 s: an open ssh session with only keepalives; then one with traffic every 20 s', async () => {

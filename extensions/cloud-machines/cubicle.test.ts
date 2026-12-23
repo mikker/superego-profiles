@@ -5,12 +5,13 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { cubicle } from './cubicle.ts'
 import { guarded } from './engine.ts'
 import { fakeCubicle, type FakeCubicle } from './fake-cubicle.ts'
+import { ProviderError } from './provider.ts'
 import { LABEL } from './shared.ts'
 import { makeRoom, pick, type Template } from './templates.ts'
 
 const KEY = 'cbk_test_never_said'
 let fake: FakeCubicle
-beforeEach(async () => { fake = await fakeCubicle({ key: KEY, environments: { app: { A: '1' } } }) })
+beforeEach(async () => { fake = await fakeCubicle({ key: KEY, environments: { app: { A: '1', MODEL_API_KEY: 'sk-never-read' } }, plainVariables: ['A'] }) })
 afterEach(async () => { await fake.close() })
 const client = () => cubicle(KEY, { base: fake.base, pollMs: 5, homeOf: fake.homeOf })
 
@@ -25,7 +26,8 @@ it('makes a labelled Box once however often it’s asked with the same key, and 
   await fake.addBox({ name: 'superego-trial' })
   await fake.addBox({ name: 'not-mine', labels: { [LABEL]: 'someone' } })
   expect((await c.list({ [LABEL]: 'me' })).map((x) => x.name)).toEqual(['one'])
-  expect(await c.environments()).toEqual(['app'])
+  // What its variables are called, never what they hold: not even one Cubicle gives the value of.
+  expect(await c.environments()).toEqual([{ name: 'app', variables: ['A', 'MODEL_API_KEY'] }])
   expect(await c.limits()).toEqual({ snapshots: 3, sizes: ['small', 'default'] })
 })
 
@@ -133,4 +135,54 @@ it('lists environments without a page size the route doesn’t take, says the ga
     away.close()
     redirecting.close()
   }
+})
+
+it('says when what it asked for may have been done all the same, and finds the Box of a create whose answer was lost by asking again', async () => {
+  const c = client()
+  const box = { name: 'lost', size: 'small', labels: { [LABEL]: 'me' }, idleSeconds: 300, key: 'k-lost' }
+  fake.lose('create', 80)
+  const error = await c.create(box).catch((e: unknown) => e) as ProviderError
+  expect(error).toBeInstanceOf(ProviderError)
+  expect(error).toMatchObject({ unsettled: true, code: 'no_answer' })
+  // Not there yet, so a look at the list settles nothing; the same create again does.
+  expect(await c.list({ [LABEL]: 'me' })).toEqual([])
+  const made = await c.create(box)
+  expect((await c.list({ [LABEL]: 'me' })).map((b) => b.id)).toEqual([made.id])
+  expect(fake.boxes.size).toBe(1)
+  // A lost pause and a lost delete were done; asked again, each is as it was.
+  fake.lose('pause')
+  await expect(c.pause(made.id)).rejects.toMatchObject({ unsettled: true })
+  expect((await c.pause(made.id)).state).toBe('asleep')
+  fake.lose('delete')
+  await expect(c.remove(made.id)).rejects.toMatchObject({ unsettled: true })
+  await c.remove(made.id)
+  expect(await c.get(made.id)).toBeNull()
+  // Its key makes no second one after.
+  expect((await c.create(box)).state).toBe('deleting')
+  expect(fake.boxes.size).toBe(0)
+  // Refused is settled.
+  fake.fault({ route: 'create', status: 503, code: 'capacity' })
+  await expect(c.create({ ...box, name: 'no-room', key: 'k-room' })).rejects.toMatchObject({ unsettled: false, code: 'capacity' })
+})
+
+it('gives up on a call that is never answered, as unsettled', async () => {
+  const { createServer } = await import('node:http')
+  const silent = createServer(() => {})
+  await new Promise<void>((r) => silent.listen(0, '127.0.0.1', r))
+  try {
+    const c = cubicle(KEY, { base: `http://127.0.0.1:${(silent.address() as { port: number }).port}`, answerMs: 100 })
+    await expect(c.get('x')).rejects.toMatchObject({ unsettled: true })
+  } finally { silent.closeAllConnections(); silent.close() }
+})
+
+it('a short start and pause put off the day a paused Box is deleted; a pause of one that is paused doesn’t', async () => {
+  const c = client()
+  const { id } = await c.create({ name: 'rest', size: 'small', labels: {}, idleSeconds: 60, key: 'k-rest' })
+  await c.pause(id)
+  const first = (await c.get(id))!.expiresAt!
+  await new Promise((r) => setTimeout(r, 30))
+  await c.pause(id)
+  expect((await c.get(id))!.expiresAt).toBe(first)
+  expect((await c.start(id)).expiresAt).toBeNull()
+  expect((await c.pause(id)).expiresAt!).toBeGreaterThan(first)
 })
