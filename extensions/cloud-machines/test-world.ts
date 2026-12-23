@@ -66,12 +66,14 @@ export function fakeHost(fake: FakeCubicle) {
   const state: { stuck: boolean; lacking?: string; owner?: MachineOwner; owned: number } = { stuck: false, owned: 0 }
   const claims: { id: string; target: string }[] = []
   let made = 0
+  /** What every question comes with. */
+  const call = () => ({ signal: AbortSignal.timeout(60_000) })
   const line = (link: string) => { const l = links.get(link); if (!l) throw new Error(`no machine ${link}`); return l }
   async function link(id: string) {
     const l = links.get(id)
     if (!l || !state.owner) return
     try {
-      const stands = await state.owner.look(id)
+      const stands = await state.owner!.look(id, call())
       if (stands === 'gone') { links.delete(id); listeners.delete(id); return }
       if (stands === 'stopped') { l.state = 'asleep'; return }
       l.state = state.stuck ? 'connecting' : 'connected'
@@ -80,7 +82,7 @@ export function fakeHost(fake: FakeCubicle) {
   async function stop(id: string) {
     const l = line(id)
     l.state = 'asleep'
-    try { await state.owner!.stop(id); delete l.problem } catch (error) { l.problem = `Still running, and may cost: ${error instanceof Error ? error.message : error}`; throw error }
+    try { await state.owner!.stop(id, call()); delete l.problem } catch (error) { l.problem = `Still running, and may cost: ${error instanceof Error ? error.message : error}`; throw error }
   }
   const core = {
     async wake(id: string) {
@@ -88,14 +90,14 @@ export function fakeHost(fake: FakeCubicle) {
       calls.push({ method: 'wake', link: id, params: null })
       l.state = 'waking'
       try {
-        await state.owner!.start(id)
+        await state.owner!.start(id, call())
         if (state.stuck) throw new Error("It didn't answer")
         l.state = 'connected'
-        await state.owner!.started?.(id).catch((error) => { l.problem = String(error) })
+        await state.owner!.started?.(id, call()).catch((error) => { l.problem = String(error) })
       } catch (error) { await stop(id).catch(() => {}); l.problem = String(error); throw error }
     },
-    async refresh(id: string) { await state.owner!.start(id); await state.owner!.stop(id) },
-    async delete(id: string) { await state.owner!.delete(id); links.delete(id); listeners.delete(id) },
+    async refresh(id: string) { await state.owner!.start(id, call()); await state.owner!.stop(id, call()) },
+    async delete(id: string) { await state.owner!.delete(id, call()); links.delete(id); listeners.delete(id) },
     /** Look again how one stands, as before its link is made again after a drop. */
     look: link,
   }
@@ -146,7 +148,7 @@ export function fakeHost(fake: FakeCubicle) {
 }
 
 /** A start's job as the core gives it: what it said, and its answers. */
-export function fakeJob(id: string, answers: Record<string, string> = {}) {
+export function fakeJob(id: string, answers: Record<string, string | ((question: JobQuestion) => string | Promise<string>)> = {}) {
   const controller = new AbortController()
   const said = { steps: [] as string[], log: '', asked: [] as JobQuestion[] }
   const job: JobHandle = {
@@ -157,7 +159,7 @@ export function fakeJob(id: string, answers: Record<string, string> = {}) {
       said.asked.push(question)
       const answer = Object.entries(answers).find(([key]) => question.id.startsWith(key))?.[1]
       if (!answer) throw new Error(`nobody answers ${question.id}`)
-      return answer
+      return typeof answer === 'string' ? answer : answer(question)
     },
   }
   return { job, said, cancel: () => controller.abort(new Error('given up')) }
@@ -192,6 +194,9 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
         return 0
       },
       'activate.sh': async (box) => { await writeFile(join(box.home, 'daemon.installed'), 'yes'); return 0 },
+      // What only a Debian machine has to stop: here, whatever a test says it does.
+      'quiet.sh': async (box) => { await writeFile(join(box.home, 'stilled'), 'yes'); return 0 },
+      'revive.sh': async (box) => { await rm(join(box.home, 'stilled'), { force: true }); return 0 },
       ...options.scripts,
     },
   })
@@ -243,6 +248,29 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
 
 export const working = (id: string, extra: Partial<ThreadInfo> = {}) => testThread({ id, title: id, status: { state: 'working' }, ...extra })
 export const idle = (id: string, extra: Partial<ThreadInfo> = {}) => testThread({ id, title: id, status: { state: 'idle' }, ...extra })
+
+export const at = async (dir: string, ...args: string[]) => (await git(dir, ...args)).stdout.trim()
+export const commit = async (dir: string, name: string, text = name) => {
+  await writeFile(join(dir, name), text)
+  await git(dir, 'add', name)
+  await git(dir, 'commit', '-qm', `add ${name}`)
+  return at(dir, 'rev-parse', 'HEAD')
+}
+
+/** A VM made for a thread, its checkout there and what the core would ask of it. */
+export async function vm(id: string, options: Parameters<typeof world>[0] = {}) {
+  const w = await world(options)
+  await w.daemon.until(() => Boolean(w.machines.state.owner), 'owned')
+  await writeFile(join(w.app, '.agents', 'setup'), '#!/usr/bin/env bash\ntrue\n')
+  await git(w.app, 'commit', '-qam', 'a quiet setup')
+  const start = await w.start(id)
+  const { machine, cwd } = await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)
+  const { owner } = w.engine()
+  const archive = (answers: Parameters<typeof fakeJob>[1] = {}, job = fakeJob('job', answers)) =>
+    owner.archive({ machine, thread: idle('12'), threads: [idle('12')] }, job.job)
+  return { w, start, machine, cwd, owner, archive, home: w.app, branch: start.branch! }
+}
+export const has = (home: string, sha: string) => at(home, 'for-each-ref', '--count=1', '--contains', sha, 'refs/heads', 'refs/tags').catch(() => '')
 
 export async function everythingSaid(w: World) {
   const files: string[] = []

@@ -145,6 +145,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     idleSeconds: () => Math.max(60, Math.round((superego.settings.get<number>(KEY.idleMinutes) ?? 5) * 60)),
     superegoSource,
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
+    owned: () => offerPlaces(),
     publish: (overview) => { last = overview; show() },
     problem: (words) => superego.problem(`cloud-machines: ${words}`),
     timing: { ...TIMING, ...options.timing },
@@ -171,14 +172,13 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   }
   const committed = ({ cwd }: PlaceQuery) => g.run(cwd, ['rev-parse', '--quiet', '--verify', 'HEAD']).then(() => true, () => false)
   const offer = (spec: PlaceSpec) => { superego.place(spec); options.place?.(spec) }
-  // A place each, listed once there's a key for it.
-  for (const id of Object.keys(PROVIDERS)) offer({
+  // A place each, listed once there's a key for it. Only once the core knows how the machines are run: a start taken up
+  // after a restart waits for its place, and goes on as it comes.
+  const offerPlaces = () => { for (const id of Object.keys(PROVIDERS)) offer({
     id: `${about.name}.${id}`, label: 'New cloud VM', kind: { icon: KIND_ICON, detail: PROVIDER_NAMES[id]!, noun: 'VM' },
     starting: 'Starting a cloud VM', failed: 'Couldn’t start a cloud VM',
     async offer(at) {
       if (!await keyOf(id)) return undefined
-      const lacking = host.lacking()
-      if (lacking) return { unavailable: lacking }
       return await committed(at) ? true : { unavailable: 'Needs a git repository with a commit' }
     },
     async describe({ cwd }) {
@@ -189,7 +189,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     },
     prepare: async (start, job) => engine.prepare(id, start, await chosen(start.project), job),
     discard: (start) => engine.discard(id, start),
-  })
+  }) }
 
   superego.method(METHODS.options, async (): Promise<Options> => {
     const projects = (await superego.projects.list()).map((p) => ({ id: p.id, name: p.name, ...choiceOf(p.settings) }))

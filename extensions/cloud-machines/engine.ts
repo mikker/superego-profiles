@@ -10,9 +10,10 @@
 // touches a Box it didn't make. A project's scripts run only through the provider's API on such a Box (and refuse on
 // any other: guard.sh), never on this computer or a machine added by hand.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { RpcError, type JobHandle, type MachineEntry, type MachineKind, type MachineOwner, type MachineStands, type PlaceStart, type ThreadInfo, type WorktreeStatus } from 'superego'
+import { RpcError, type JobHandle, type MachineArchive, type MachineEntry, type MachineKind, type MachineOwner, type MachineStands, type PlaceStart, type ThreadInfo, type WorktreeStatus } from 'superego'
 import { ended, ProviderError, type Box, type Command, type NewBox, type Provider, type Size } from './provider.ts'
 import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git, type SuperegoSource } from './local.ts'
+import { bringHome, printOf, type HandOver, type Inventory, type Place, type Remembered } from './archive.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
   KIND_ICON, LABEL, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
@@ -87,6 +88,11 @@ export type Rec = {
   work?: Work
   expiresAt?: number | null
   resumeCheckAt?: number
+  /** Its archive, or its deletion, as far as it's gone (archive.ts); and the repositories there it looked at. */
+  archive?: Remembered
+  repos?: string[]
+  /** Everything there was stopped for the last look (box/quiet.sh): starting it brings that back. */
+  stilled?: boolean
   told?: string[]
 }
 
@@ -159,6 +165,8 @@ export const TIMING: Timing = {
 export type Deps = {
   /** A provider by its id, with the user's key for it; without one, a throw saying where it goes. */
   provider(id: string): Promise<Provider>
+  /** The core has been told how the machines are run: it may be offered places to make more. */
+  owned(): void
   sizes: Size[]
   /** This extension's name, as machines it owns say it. */
   extension: string
@@ -269,6 +277,8 @@ export function createEngine(deps: Deps) {
   const modelled = new Set<string>()
   /** Machines being added: asked about by the core before their ids are written down. */
   const adding = new Set<Promise<unknown>>()
+  /** Being archived: up until it asks something, or is done. */
+  const archiving = new Set<string>()
   /** The job each record's making is followed by, while it is. */
   const jobs = new Map<string, JobHandle>()
   /** Whether the core has been told how these machines are run; and why it hasn't, meanwhile. */
@@ -295,7 +305,7 @@ export function createEngine(deps: Deps) {
   function publish() {
     if (publishing) return
     publishing = true
-    queueMicrotask(() => { publishing = false; deps.publish(overview()) })
+    queueMicrotask(() => { publishing = false; if (!deps.signal.aborted) deps.publish(overview()) })
   }
   async function save() {
     publish()
@@ -372,6 +382,30 @@ export function createEngine(deps: Deps) {
   }
 
   /** How a step's command ended badly; the step's name goes before it. */
+  /** One whose answer is its output: read whole, and kept nowhere here. A failure says its exit code alone. */
+  async function read(rec: Rec, what: string, argv: string[], timeoutSeconds: number, signal?: AbortSignal): Promise<string> {
+    const p = await providerOf(rec.provider)
+    const c = await p.run(rec.boxId!, argv, { timeoutSeconds })
+    const chunks: Uint8Array[] = []
+    let offset = 0
+    for (let tries = 0; ;) {
+      signal?.throwIfAborted()
+      try {
+        for await (const chunk of p.output(rec.boxId!, c.id, offset, signal)) { chunks.push(chunk); offset += chunk.byteLength }
+      } catch (error) {
+        if (signal?.aborted || ++tries > 10) throw error
+        await sleep(t.pollMs * 2, undefined, signal ? { signal } : {})
+      }
+      const now = await p.command(rec.boxId!, c.id)
+      if (!ended(now.state)) { await sleep(t.pollMs, undefined, signal ? { signal } : {}); continue }
+      if (now.state !== 'complete' || now.exitCode !== 0) {
+        console.error(`cloud-machines: ${what} on ${rec.name}: ${now.state === 'complete' ? `exited ${now.exitCode}` : now.state}`)
+        throw new Error(`${what} ${now.state === 'complete' ? `failed (exit ${now.exitCode})` : now.state}`)
+      }
+      return Buffer.concat(chunks).toString('utf8')
+    }
+  }
+
   const failedCommand = (c: Command) =>
     new Error(`${c.state === 'complete' ? `exited ${c.exitCode}` : c.state}${c.failure ? `: ${c.failure}` : ''}; its log says why`)
 
@@ -870,8 +904,8 @@ export function createEngine(deps: Deps) {
     if (lane) return `a lane there finished ${Math.round((now - lane.seenAt) / 60_000)} min ago and its lead may not have read it yet`
     const landing = Object.values(rec.lanes).find((l) => l.unlanded && now - l.seenAt < t.landingMs)
     if (landing) return `a lane's branch there (${landing.branch ?? landing.title ?? 'a lane'}) waits to be landed`
-    if (rec.commands['keep-awake']) return 'its agents were working a moment ago'
     if (rec.setup?.state === 'running') return 'its setup is running'
+    if (archiving.has(rec.id)) return 'it is being archived'
     return undefined
   }
 
@@ -1116,6 +1150,10 @@ export function createEngine(deps: Deps) {
       const b = await until(signal, stands(rec, p))
       if (!b) throw new RpcError('gone', `The VM is gone (deleted at ${p.name})`)
       if (b.state !== 'running') await until(signal, p.start(b.id).catch((error) => { throw new Error(plain(error)) }))
+      if (rec.stilled) {
+        await until(signal, exec(rec, scriptArgv('revive.sh'), { log: 'create' }))
+        await change(rec.id, (r) => { delete r.stilled })
+      }
       await change(rec.id, (r) => { r.lastBusyAt = Date.now(); r.boxState = 'running' })
     },
     async stop(link: string, { signal }: Limit = {}) {
@@ -1142,9 +1180,73 @@ export function createEngine(deps: Deps) {
       if (!rec) return
       await until(signal, (async () => { await destroy(rec, await providerOf(rec.provider)); await drop(rec.id) })())
     },
-    async archive() { throw new RpcError('not_built', 'Bringing home what a VM has: cloud-machines can’t yet') },
-    async print() { throw new RpcError('not_built', 'Saying what a VM has: cloud-machines can’t yet') },
+    async archive(at: MachineArchive, job: JobHandle) {
+      const rec = await named(at.machine)
+      archiving.add(rec.id)
+      try {
+        const places = await placesOf(rec, !at.thread)
+        await change(rec.id, (r) => { r.repos = places.map((x) => x.dir); r.archive ??= { names: {}, brought: {} } })
+        const p = await providerOf(rec.provider)
+        return await bringHome({
+          inventory: () => inventory(rec, job.signal),
+          handOver: async (plan: HandOver) => {
+            await p.write(rec.boxId!, '.superego-cloud/hand-over.json', Buffer.from(JSON.stringify(plan)))
+            await read(rec, 'committing there', scriptArgv('hand-over.py'), 10 * 60, job.signal)
+          },
+          url: (dir) => deps.host.gitUrl(box(rec), dir),
+        }, deps.git, {
+          id: rec.id, title: nameOf(rec), kept: !at.thread, places, remembered: rec.archive!,
+          save: (remembered) => change(rec.id, (r) => { r.archive = remembered }),
+        }, job)
+      } finally {
+        archiving.delete(rec.id)
+      }
+    },
+    async print(link: string, { last }: { last: boolean }, { signal }: Limit = {}) {
+      const rec = await named(link)
+      if (last) {
+        // Written down before anything is stopped: a start brings it back, whatever becomes of this.
+        await change(rec.id, (r) => { r.stilled = true })
+        await until(signal, exec(rec, scriptArgv('quiet.sh'), { log: 'create' }).catch((error) => { throw new Error(`what runs there couldn't be stopped: ${message(error)}`) }))
+      }
+      return printOf(await until(signal, inventory(rec, signal)))
+    },
   } satisfies MachineOwner
+
+  async function inventory(rec: Rec, signal?: AbortSignal): Promise<Inventory> {
+    const repos = rec.repos ?? (rec.project ? [dirOf(rec)] : [])
+    if (!repos.length) return { repos: [] }
+    const said = JSON.parse(await read(rec, 'looking at what’s there', scriptArgv('inventory.py', ...repos), 10 * 60, signal)) as Inventory | { error: string }
+    if ('error' in said) throw new Error(said.error)
+    return said
+  }
+
+  /**
+   * The repositories there to bring home, its own first; `all`: every project's there (a kept one's, where any may have
+   * been worked on). Each with the checkout here that takes its commits: where it came from, else its project's folder.
+   */
+  async function placesOf(rec: Rec, all: boolean): Promise<Place[]> {
+    const isCheckout = (dir: string) => deps.git.run(dir, ['rev-parse', '--git-dir']).then(() => true, () => false)
+    const checkoutOf = async (candidates: (string | undefined)[]) => {
+      for (const dir of candidates) if (dir && await isCheckout(dir)) return dir
+      return undefined
+    }
+    const places: Place[] = []
+    if (rec.project) {
+      const checkout = await checkoutOf([rec.project.source, ...(rec.project.id ? (await deps.project(rec.project.id))?.paths ?? [] : [])])
+      places.push({ dir: dirOf(rec), name: rec.project.name, ...(checkout ? { checkout } : {}), ...(rec.given?.branch ? { own: rec.given.branch } : {}), ...(rec.given ? { from: rec.given.commit } : {}) })
+    }
+    if (!all) return places
+    // Asked there, not over its link: that takes no such question once it's being put away.
+    const there = JSON.parse(await read(rec, 'listing its projects', scriptArgv('projects.sh'), 60)) as { id: string; name: string; paths: string[] }[]
+    for (const project of there) for (const path of project.paths) {
+      const dir = path.startsWith(`${rec.home}/`) ? path.slice(rec.home!.length + 1) : path
+      if (places.some((x) => x.dir === dir)) continue
+      const checkout = await checkoutOf((await deps.project(project.id))?.paths ?? [])
+      places.push({ dir, name: project.name, ...(checkout ? { checkout } : {}) })
+    }
+    return places
+  }
 
   /**
    * Say how these machines are run, once; with those added before there was a way to say so, each checked first: its
@@ -1174,14 +1276,13 @@ export function createEngine(deps: Deps) {
     }
     owning = true
     deps.host.own(owner, claim)
+    deps.owned()
     for (const rec of kept.machines) if (rec.phase === 'ready') watch(rec)
     publish()
   }
 
   /** What a start gets ready, by its id: made, or taken up from where it was (a restart, Try again). */
   async function prepare(providerId: string, start: PlaceStart, choice: Omit<NewMachine, 'provider' | 'name'>, job: JobHandle): Promise<{ machine: string; cwd: string }> {
-    const lacking = deps.host.lacking() ?? (owning ? undefined : notOwning)
-    if (lacking) throw new Error(lacking)
     const id = idOf(start.id)
     return exclusive(id, async () => {
       if (!find(id)) {

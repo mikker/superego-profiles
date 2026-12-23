@@ -25,6 +25,9 @@ const PREFIX = 'sgcm-live-'
 const run = Date.now().toString(36)
 const say = (what: string, answer: unknown) => console.log(`live: ${what}: ${typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2)}`)
 
+/** As revive.sh starts the user's manager again. */
+const BACK = scriptArgv('revive.sh')[2]!.split('\n').filter((line) => /^(me=|sudo (systemctl (unmask|reset-failed|start "user@)|loginctl))/.test(line)).join('; ')
+
 /** Every Box and snapshot the live test makes, wherever an earlier run left them: deleted, what couldn't be said. */
 async function sweep(c: Provider) {
   const left: string[] = []
@@ -135,6 +138,27 @@ describe.skipIf(!key)('Cubicle, live', () => {
     expect(refused.exitCode).toBe(97)
     expect(out).toContain('setup ok 1')
     expect(leftover).toBe('none')
+  }, 300_000)
+
+  it('2g. everything of the user’s stopped before a last look, and a setup’s own services, from a command that survives it', async () => {
+    const on = (script: string) => g().exec(box.id, ['bash', '-c', `export XDG_RUNTIME_DIR=/run/user/$(id -u); ${script}`], { timeoutSeconds: 60 })
+    say('a command’s cgroup', (await on('cat /proc/self/cgroup')).stdout.trim())
+    const started = await on('sudo systemd-run --quiet --unit=cm-probe-system sleep 611; systemd-run --user --quiet --unit=cm-probe-user sleep 612; setsid sleep 613 > /dev/null 2>&1 < /dev/null & sleep 1; pgrep -af "[s]leep 61[123]"')
+    say('started', started.stdout.trim())
+    expect(started.stdout.trim().split('\n')).toHaveLength(3)
+    const quiet = await g().exec(box.id, scriptArgv('quiet.sh'), { timeoutSeconds: 60 })
+    say('quiet.sh', { exit: quiet.exitCode, out: quiet.stdout })
+    expect(quiet.exitCode).toBe(0)
+    const left = await on('pgrep -af "[s]leep 61[123]" || echo none; echo ---; ps -o comm= -u "$(id -un)" | sort | uniq -c; echo ---; cat ~/.superego-cloud/stopped')
+    say('what is left, and what it stopped', left.stdout.trim())
+    expect(left.stdout).toMatch(/^none\n/)
+    // Not come back by itself, as a lingering user's manager would.
+    expect(left.stdout).not.toContain('systemd')
+    expect(left.stdout).toContain('cm-probe-system.service')
+    // The user's manager comes back when asked for.
+    const back = await on(`${BACK}; for _ in $(seq 20); do systemctl --user is-active --quiet default.target && break; sleep 0.5; done; systemctl --user is-active default.target`)
+    say('the user manager again', back.stdout.trim())
+    expect(back.stdout.trim()).toBe('active')
   }, 300_000)
 
   it('2e. a disk-only snapshot, a Box made from it (labels passed again), and whether it survives its Box being deleted', async () => {

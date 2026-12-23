@@ -91,7 +91,7 @@ it('a start given up isn’t over while it can’t be known whether a Box was ma
   const w = await world()
   await ready(w)
   const start = await w.start('u1')
-  w.fake.lose('create', 300)
+  w.fake.lose('create', 4_000)
   await expect(w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).rejects.toThrow(/no answer/)
   // Refused now says nothing of what the first came to.
   w.fake.state.refuseReplay = { status: 402, code: 'billing_required' }
@@ -283,6 +283,7 @@ it('takes over the machines it added before the core ran them, each only if its 
 
 it('offers itself once there’s a key, in a repository with a commit, and says what a thread there starts from', async () => {
   const w = await world()
+  await ready(w)
   const place = w.handle.place!
   expect(place).toMatchObject({ id: 'cloud-machines.cubicle', label: 'New cloud VM', kind: { icon: 'cloud', detail: 'Cubicle' } })
   expect(await place.offer({ cwd: w.app })).toBe(true)
@@ -291,8 +292,6 @@ it('offers itself once there’s a key, in a repository with a commit, and says 
   await writeFile(join(w.app, 'new.txt'), 'x')
   await writeFile(join(w.app, 'README.md'), 'y')
   expect(await place.describe({ cwd: w.app })).toEqual({ note: 'main as it is on this computer · 2 uncommitted files stay here' })
-  w.machines.state.lacking = 'Update Superego'
-  expect(await place.offer({ cwd: w.app })).toEqual({ unavailable: 'Update Superego' })
   await w.daemon.setSecret(KEY.cubicle, null)
   expect(await place.offer({ cwd: w.app })).toBeUndefined()
 }, 30_000)
