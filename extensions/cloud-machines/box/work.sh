@@ -6,7 +6,8 @@
 set -uo pipefail
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 repo="$HOME/$1" base=${2:-main}
-sessions=$(who 2> /dev/null | wc -l)
+# A remote terminal (pts/…): Cubicle's machines have a console of their own always signed in (tty1), nobody at it.
+sessions=$(who 2> /dev/null | awk '$2 ~ /^pts\// { n++ } END { print n + 0 }')
 if ! cd "$repo" 2> /dev/null || ! git rev-parse --git-dir > /dev/null 2>&1; then echo "{\"branches\":[],\"dirty\":[],\"sessions\":$sessions}"; exit 0; fi
 mapfile -t bases < <(git for-each-ref --format='%(refname)' "refs/heads/$base" refs/heads/main refs/heads/master refs/superego/mirrors)
 branches=() dirty=()

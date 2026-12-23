@@ -94,3 +94,15 @@ it('13: a snapshot that stays pending is given up on, and someone logged in over
   await wait(800)
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow('Not now: someone is logged in there over ssh')
 }, 40_000)
+
+it('sleeps with only the machine’s own console signed in; a terminal left open there over ssh keeps it up, saying so', async () => {
+  const w = await world({ idleMs: 300, graceMs: 100 })
+  const { id } = await w.create()
+  const m = await w.until(id, (x) => x.shown === 'awake', 'awake', 20_000)
+  await writeFile(join(w.box(id).home, 'who.txt'), 'mikker   pts/0   2026-12-23 01:00 (100.64.0.1)\n')
+  w.machines.show(m.link!, [idle('t1')])
+  await w.until(id, (x) => x.warnings.join().includes('Kept awake: someone is logged in there over ssh'), 'says why it stays up')
+  await writeFile(join(w.box(id).home, 'who.txt'), '')
+  const asleep = await w.until(id, (x) => x.shown === 'asleep', 'asleep once they left')
+  expect(asleep.warnings.join()).not.toContain('Kept awake')
+}, 40_000)

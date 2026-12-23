@@ -229,8 +229,8 @@ export async function fakeCubicle(options: FakeOptions) {
     }
     await mkdir(join(home, '.local', 'bin'), { recursive: true })
     await writeFile(join(home, '.local', 'bin', 'superego'), SUPEREGO_STUB, { mode: 0o755 })
-    // Who's logged in there: nobody, unless a test writes ~/who.txt (this computer's own logins aren't the Box's).
-    await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\ncat "$HOME/who.txt" 2> /dev/null || true\n', { mode: 0o755 })
+    // Who's logged in there: its console, always (as Cubicle's machines have it), and whom a test writes in ~/who.txt.
+    await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\necho "cubicle  tty1         2026-12-22 16:36"\ncat "$HOME/who.txt" 2> /dev/null || true\n', { mode: 0o755 })
     const box: FakeBox = {
       id, name: body.name ?? `box-${boxes.size + 1}`, size: body.size ?? (body.snapshotId ? snapshots.get(body.snapshotId)!.size : 'default'), state: 'running',
       labels: body.labels ?? {}, environment: body.environment ?? null, pauseOnIdleSeconds: body.pauseOnIdleSeconds ?? null,

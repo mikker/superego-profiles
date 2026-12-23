@@ -124,7 +124,7 @@ const keepAwake: Script = async (box, [quiet = '90', every = '15', answer = '20'
 }
 
 const work: Script = async (box, [dir = '', base = 'main'], say) => {
-  const sessions = (await readFile(join(box.home, 'who.txt'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+  const sessions = (await readFile(join(box.home, 'who.txt'), 'utf8').catch(() => '')).split('\n').filter((line) => /^\S+\s+pts\//.test(line)).length
   const repo = join(box.home, dir)
   const git = (...args: string[]) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' })
   if (git('rev-parse', '--git-dir').status !== 0) { say(`${JSON.stringify({ branches: [], dirty: [], sessions })}\n`); return 0 }

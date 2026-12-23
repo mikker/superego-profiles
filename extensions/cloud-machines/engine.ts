@@ -812,8 +812,11 @@ export function createEngine(deps: Deps) {
       // Someone in a terminal there over ssh (pausing drops their connection). Superego's own link has no terminal.
       if (sessions) {
         if (by === 'user') throw new RpcError('busy', 'Not now: someone is logged in there over ssh')
+        // Said on its row: a terminal left open would keep it awake, and billing, with nothing to show for it.
+        await change(id, (r) => { r.warnings.session = 'Kept awake: someone is logged in there over ssh' })
         return
       }
+      if (rec.warnings.session) await change(id, (r) => { delete r.warnings.session })
       // Looked at again last thing: a thread may have started meanwhile, and snoozed threads (which run on, out of the
       // list the watch follows) are asked for apart.
       const snoozed = await deps.host.call(rec.link, 'thread.list', { snoozed: true }).catch(() => []) as ThreadInfo[] | null

@@ -174,9 +174,9 @@ echo "done"
   await writeFile(join(home, 'wt', 'b'), '2')
   await sh('git', ['-C', join(home, 'wt'), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'x', '--allow-empty'])
   await writeFile(join(home, 'wt', 'c'), 'dirty')
-  // Nobody logged in on the stand-in Box (this computer's own logins aren't its).
+  // Nobody logged in on the stand-in Box but its console, which Cubicle keeps signed in.
   await mkdir(join(home, '.local', 'bin'), { recursive: true })
-  await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\n', { mode: 0o755 })
+  await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\necho "cubicle  tty1         2026-12-22 16:36"\n', { mode: 0o755 })
   const r = await run(scriptArgv('work.sh', 'dev/app'))
   expect(JSON.parse(r.out.trim())).toEqual({ branches: ['lane'], dirty: [join(home, 'wt')], sessions: 0 })
 })
@@ -216,7 +216,7 @@ echo "done"
   await git('init', '-q', '-b', 'feat-x')
   await git('commit', '-q', '--allow-empty', '-m', 'one')
   await mkdir(join(home, '.local', 'bin'), { recursive: true })
-  await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\necho "me pts/0"\n', { mode: 0o755 })
+  await writeFile(join(home, '.local', 'bin', 'who'), '#!/usr/bin/env bash\necho "me tty1"; echo "me pts/0"\n', { mode: 0o755 })
   const r = await run(scriptArgv('work.sh', 'dev/app', 'feat-x'))
   expect(JSON.parse(r.out.trim())).toEqual({ branches: [], dirty: [], sessions: 1 })
 })

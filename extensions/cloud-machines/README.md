@@ -11,6 +11,8 @@ provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API
   minutes with nothing working before a machine sleeps (5), and where your Superego checkout is (`~/dev/superego`:
   a Box gets Superego from its `main`, pushed over ssh; nothing on the Box needs GitHub).
 - Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a Box at `<box-id>@ssh.cubicle.sh`.
+  Superego connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
+  `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).
   Before the first connection, the gateway's host key (from Cubicle's API) is added to `~/.ssh/known_hosts`; a
   different key there already stops it, saying so, and is never replaced.
 - **A model sign-in on each machine.** A fresh machine has none: sign in there (Settings → Models & Providers, with
@@ -137,6 +139,13 @@ Against the real API (spends a few cents; deletes what it made):
 CUBICLE_LIVE_KEY=cbk_… superego extension test "$PWD/cubicle.live.test.ts" --timeout 1200
 ```
 
-Each check prints its answers (`live: …`): what `/v1/me` and the environments list say, what a command gets (its
+And the whole of it, some 10 minutes: a machine made, its templates, an agent at work there, asleep, woken, deleted:
+
+```sh
+CUBICLE_LIVE_KEY=cbk_… CM_SUPEREGO=~/dev/superego CM_ENVIRONMENT=<one with a model key> \
+  superego extension test "$PWD/whole.live.test.ts" --timeout 2500
+```
+
+Each check of the first prints its answers (`live: …`): what `/v1/me` and the environments list say, what a command gets (its
 environment, `XDG_RUNTIME_DIR`, whether `systemctl --user` works), whether a background process outlives
 its command, the setup runner, a snapshot and its clone, and whether an idle ssh session keeps a Box awake.
