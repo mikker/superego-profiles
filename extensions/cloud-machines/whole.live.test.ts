@@ -126,7 +126,7 @@ describe.skipIf(!key)('a whole cloud machine, live', () => {
     expect(still).toBe('asleep')
 
     const at = Date.now()
-    await d.dispatch(ACTIONS.wake, { id: second.id })
+    await d.dispatch('machine.wake', { id: rec(second.id).link! })
     await until(second.id, (m) => m.shown === 'awake', 'awake again', 5)
     say(`woken in ${Math.round((Date.now() - at) / 1000)}s`)
     for (const m of [second, first]) await d.dispatch(ACTIONS.remove, { id: m.id })

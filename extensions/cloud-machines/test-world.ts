@@ -1,6 +1,6 @@
 // The world cloud-machines' daemon tests run in: a real daemon, a stand-in for Cubicle's API (fake-cubicle.ts, whose Boxes are folders here
-// and whose commands run for real in them, but for installing packages and Superego) and a stand-in for the machines
-// list (the links it adds, enables and disables; the threads a machine shows). Creation step by step, setup and its
+// and whose commands run for real in them, but for installing packages and Superego) and a stand-in for the core's
+// half of it (the machines it adds, asleep and awake; the threads a machine shows). Creation step by step, setup and its
 // failure, templates, retry and delete, sleep and wake, finished lanes, daemon restarts, and where the key goes.
 import { execFile } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach } from 'vitest'
 import { testDaemon, testThread, type TestDaemon } from 'superego/testing'
-import type { MachineEntry, ThreadInfo } from 'superego'
+import { RpcError, type JobHandle, type JobQuestion, type MachineEntry, type MachineKind, type MachineOwner, type PlaceSpec, type PlaceStart, type ThreadInfo } from 'superego'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine, Host } from './engine.ts'
 import { fakeCubicle, type FakeCubicle } from './fake-cubicle.ts'
@@ -49,56 +49,125 @@ echo "cloud=$SUPEREGO_CLOUD"
 
 export const flags = { snoozedWorking: false }
 
+type Line = { target: string; label: string; kind?: MachineKind; thread?: string; owner?: string; state: 'connecting' | 'connected' | 'asleep' | 'waking' | 'disconnected'; problem?: string }
+
 /**
- * The machines list, as far as this extension uses it: links added, enabled and disabled (a disabled one's watch hears
- * `null`, as Superego's does); threads shown; and, like Superego's reconnect over Cubicle's ssh gateway, an enabled
- * link starting its paused Box.
+ * The core's half, as far as this extension uses it: the machines it adds, each linked to only once its owner says it
+ * runs, put to sleep, woken and deleted by asking its owner, one thing at a time; the threads a machine shows. It keeps
+ * what it was told across a daemon's restart, as the core's database does.
  */
 export function fakeHost(fake: FakeCubicle) {
-  const links = new Map<string, { target: string; label: string; enabled: boolean }>()
+  const links = new Map<string, Line>()
   const listeners = new Map<string, (threads: ThreadInfo[] | null) => void>()
+  const shown = new Map<string, ThreadInfo[]>()
   const calls: { method: string; link: string; params: unknown }[] = []
   const answers: Record<string, (params: any) => unknown> = {}
-  /** Superego there never answers: its link stays connecting. */
-  const state = { stuck: false }
-  const reconnect = setInterval(() => {
-    for (const l of links.values()) if (l.enabled) fake.connect(l.target.split('@')[0]!)
-  }, 20)
+  /** `stuck`: Superego there never answers. `lacking`: this Superego can't run machines. */
+  const state: { stuck: boolean; lacking?: string; owner?: MachineOwner; owned: number } = { stuck: false, owned: 0 }
+  const claims: { id: string; target: string }[] = []
+  let made = 0
+  const line = (link: string) => { const l = links.get(link); if (!l) throw new Error(`no machine ${link}`); return l }
+  async function link(id: string) {
+    const l = links.get(id)
+    if (!l || !state.owner) return
+    try {
+      const stands = await state.owner.look(id)
+      if (stands === 'gone') { links.delete(id); listeners.delete(id); return }
+      if (stands === 'stopped') { l.state = 'asleep'; return }
+      l.state = state.stuck ? 'connecting' : 'connected'
+    } catch (error) { l.state = 'disconnected'; l.problem = String(error) }
+  }
+  async function stop(id: string) {
+    const l = line(id)
+    l.state = 'asleep'
+    try { await state.owner!.stop(id); delete l.problem } catch (error) { l.problem = `Still running, and may cost: ${error instanceof Error ? error.message : error}`; throw error }
+  }
+  const core = {
+    async wake(id: string) {
+      const l = line(id)
+      calls.push({ method: 'wake', link: id, params: null })
+      l.state = 'waking'
+      try {
+        await state.owner!.start(id)
+        if (state.stuck) throw new Error("It didn't answer")
+        l.state = 'connected'
+        await state.owner!.started?.(id).catch((error) => { l.problem = String(error) })
+      } catch (error) { await stop(id).catch(() => {}); l.problem = String(error); throw error }
+    },
+    async refresh(id: string) { await state.owner!.start(id); await state.owner!.stop(id) },
+    async delete(id: string) { await state.owner!.delete(id); links.delete(id); listeners.delete(id) },
+    /** Look again how one stands, as before its link is made again after a drop. */
+    look: link,
+  }
   const host: Partial<Host> = {
-    add: async (target, label) => { const id = `link-${links.size + 1}`; links.set(id, { target, label, enabled: true }); return id },
-    update: async (link, enabled) => {
-      const l = links.get(link)
-      if (!l) throw new Error(`no machine ${link}`)
-      l.enabled = enabled
-      calls.push({ method: enabled ? 'enable' : 'disable', link, params: null })
-      if (!enabled) listeners.get(link)?.(null)
+    add: async ({ target, label, kind, thread }) => {
+      const id = `link-${++made}`
+      links.set(id, { target, label, kind, ...(thread ? { thread } : {}), owner: 'cloud-machines', state: 'connecting' })
+      // Asked how it stands at once, before whoever adds it has its id.
+      void link(id)
+      return id
     },
-    remove: async (link) => { links.delete(link); listeners.delete(link) },
-    entry: (link) => {
-      const l = links.get(link)
-      return l ? { id: link, label: l.label, state: !l.enabled ? 'disabled' : state.stuck ? 'connecting' : 'connected' } as MachineEntry : undefined
+    own: (owner, claim) => {
+      state.owner = owner
+      state.owned++
+      for (const c of claim) {
+        claims.push({ id: c.id, target: c.target })
+        const l = links.get(c.id)
+        if (l && !l.owner && l.target === c.target) { l.owner = 'cloud-machines'; l.kind = c.kind }
+      }
+      for (const id of links.keys()) void link(id)
     },
+    sleep: async (id) => {
+      const l = line(id)
+      calls.push({ method: 'sleep', link: id, params: null })
+      if (shown.get(id)?.some((t) => t.status.state === 'working' || t.status.state === 'blocked') || flags.snoozedWorking) throw new RpcError('busy', 'a thread is working there')
+      if (l.state !== 'connected') throw new RpcError('disconnected', 'not connected')
+      await stop(id).catch(() => {})
+    },
+    remove: async (id) => { links.delete(id); listeners.delete(id) },
+    entries: () => [...links].map(([id, l]) => ({
+      id, label: l.label, state: l.state, ...(l.owner ? { owner: l.owner } : {}), ...(l.kind ? { kind: l.kind } : {}), ...(l.thread ? { thread: l.thread } : {}),
+      ...(l.state === 'asleep' || l.state === 'waking' ? { sleep: { since: 0, ...(l.problem ? { problem: l.problem } : {}) } } : {}),
+    }) as MachineEntry),
     watch: (link, listener) => { listeners.set(link, listener); return () => listeners.delete(link) },
     call: async (link, method, params) => {
       calls.push({ method, link, params })
       if (answers[method]) return answers[method]!(params)
-      if (method === 'thread.list') return flags.snoozedWorking ? [testThread({ id: 's1', status: { state: 'working' } })] : []
       if (method === 'agent.models') return { models: [{ value: 'anthropic/claude' }] }
       return null
     },
     gitUrl: (box, dir) => join(box.home, dir),
+    lacking: () => state.lacking,
   }
   return {
-    host, links, calls, answers, state, stop: () => clearInterval(reconnect),
-    show: (link: string, threads: ThreadInfo[] | null) => listeners.get(link)?.(threads),
+    host, links, calls, answers, state, claims, core,
+    show: (link: string, threads: ThreadInfo[] | null) => { if (threads) shown.set(link, threads); listeners.get(link)?.(threads) },
   }
+}
+
+/** A start's job as the core gives it: what it said, and its answers. */
+export function fakeJob(id: string, answers: Record<string, string> = {}) {
+  const controller = new AbortController()
+  const said = { steps: [] as string[], log: '', asked: [] as JobQuestion[] }
+  const job: JobHandle = {
+    id, signal: controller.signal,
+    step: (text) => { said.steps.push(text) },
+    log: (text) => { said.log += text },
+    ask: async (question) => {
+      said.asked.push(question)
+      const answer = Object.entries(answers).find(([key]) => question.id.startsWith(key))?.[1]
+      if (!answer) throw new Error(`nobody answers ${question.id}`)
+      return answer
+    },
+  }
+  return { job, said, cancel: () => controller.abort(new Error('given up')) }
 }
 
 export type World = Awaited<ReturnType<typeof world>>
 const worlds: { close(): Promise<void> }[] = []
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 
-export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number; connectMs?: number; snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean } = {}) {
+export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number;  snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean } = {}) {
   const fake = await fakeCubicle({
     key: API_KEY, environments: { app: { RAILS_MASTER_KEY: MASTER_KEY } }, createMs: options.createMs ?? 40, snapshotMs: options.snapshotMs ?? 40, waitMs: 10,
     ...(options.maxSnapshots !== undefined ? { maxSnapshots: options.maxSnapshots } : {}),
@@ -117,6 +186,11 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
         say(`==> Superego ${stdout.slice(0, 7)} installed\n`)
         return 0
       },
+      'join.sh': async (box) => {
+        const { project, path } = JSON.parse(await readFile(join(box.home, '.superego-cloud', 'join.json'), 'utf8'))
+        await writeFile(join(box.home, 'joined.json'), JSON.stringify({ project, path }))
+        return 0
+      },
       'activate.sh': async (box) => { await writeFile(join(box.home, 'daemon.installed'), 'yes'); return 0 },
       ...options.scripts,
     },
@@ -124,17 +198,18 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   const superegoRepo = await repo({ 'package.json': '{"packageManager": "pnpm@12.14.0"}' })
   const app = await repo({ 'README.md': '# app', '.agents/setup': SETUP, '.agents/resume': '#!/usr/bin/env bash\necho resumed\n', '.gitignore': 'config/master.key\n' }, ['.agents/setup', '.agents/resume'])
   const machines = fakeHost(fake)
-  const handle: { engine?: Engine } = {}
+  const handle: { engine?: Engine; place?: PlaceSpec } = {}
   const knownHosts = options.knownHosts ?? join(await mkdtemp(join(tmpdir(), 'cm-ssh-')), 'known_hosts')
   const extension = cloudMachinesExtension({
     superegoUrl: superegoRepo,
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
-    timing: { tickMs: 60, pollMs: 20, connectMs: options.connectMs ?? 3_000, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
+    timing: { tickMs: 60, pollMs: 20, leftMs: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     engine: (e) => { handle.engine = e },
+    place: (spec) => { handle.place = spec },
   })
   const daemon = await testDaemon({ extensions: [extension] })
-  await daemon.setSecret(KEY.apiKey, API_KEY)
+  await daemon.setSecret(KEY.cubicle, API_KEY)
   // From the checkout, unless a test is about releases (the default, off).
   if (!options.release) await daemon.dispatch('settings.set', { key: KEY.fromSource, value: true })
   await daemon.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
@@ -148,9 +223,14 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     until: (id: string, check: (m: MachineView) => boolean, what: string, timeout = 15_000) =>
       overview.until((o) => { const m = o?.machines.find((x) => x.id === id); return Boolean(m && check(m)) }, what, timeout).then((o) => o.machines.find((x) => x.id === id)!),
     create: (params: Record<string, unknown> = {}) => daemon.dispatch<{ id: string; name: string }>(ACTIONS.create, { size: 'small', project: project.id, environment: 'app', ...params }),
+    /** What the core gives a place as a thread starts there from `app` as it is now, on a branch of its own. */
+    async start(id: string, title = 'Fix the dates', more: Partial<PlaceStart> = {}): Promise<PlaceStart> {
+      const commit = (await git(app, 'rev-parse', 'HEAD')).stdout.trim()
+      const branch = (await git(app, 'branch', '--show-current')).stdout.trim()
+      return { id: `start.${id}`, title, cwd: app, project: project.id, from: { commit, branch }, branch: `superego/${title.toLowerCase().replace(/ /g, '-')}-${id}`, ...more }
+    },
     rec: (id: string) => handle.engine!.kept().machines.find((m) => m.id === id)!,
     async close() {
-      machines.stop()
       await daemon.close()
       await fake.close()
       await rm(superegoRepo, { recursive: true, force: true })

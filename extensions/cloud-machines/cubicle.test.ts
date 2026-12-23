@@ -67,7 +67,7 @@ it('keeps its hands off: a guarded client refuses a Box without its label and a 
 it('makes room for a template by deleting only its own: the family’s older one first, then old base templates; else says why', async () => {
   const c = client()
   const t = (snapshot: string, kind: Template['kind'], superego: string, createdAt: number, project?: string): Template =>
-    ({ snapshot, kind, superego, size: 'small', createdAt, ...(project ? { project } : {}) })
+    ({ snapshot, provider: 'cubicle', kind, superego, size: 'small', createdAt, ...(project ? { project } : {}) })
   const f1 = await fake.addSnapshot('theirs-1')
   const f2 = await fake.addSnapshot('theirs-2')
   const base = await fake.addSnapshot('sgcm-base-aaaaaaa')
@@ -91,7 +91,7 @@ it('makes room for a template by deleting only its own: the family’s older one
 
 it('picks this project’s template at this Superego, then the base, then older ones; never one bigger than the Box', () => {
   const t = (snapshot: string, kind: Template['kind'], superego: string, size = 'small', project?: string): Template =>
-    ({ snapshot, kind, superego, size, createdAt: 1, ...(project ? { project } : {}) })
+    ({ snapshot, provider: 'cubicle', kind, superego, size, createdAt: 1, ...(project ? { project } : {}) })
   const all = [t('base-old', 'base', 'old'), t('base', 'base', 'new'), t('p-old', 'project', 'old', 'small', 'p'), t('p', 'project', 'new', 'default', 'p')]
   expect(pick(all, { project: 'p', superego: 'new', size: 'default' })?.snapshot).toBe('p')
   expect(pick(all, { project: 'p', superego: 'new', size: 'small' })?.snapshot).toBe('base')

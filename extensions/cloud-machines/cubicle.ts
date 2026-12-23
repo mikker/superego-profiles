@@ -52,17 +52,18 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   const origin = new URL(base).origin
   const boxOf = (b: CubicleBox) => toBox(b, options.homeOf)
 
-  async function request<T>(what: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+  async function request<T>(what: string, method: string, path: string, body?: object, headers: Record<string, string> = {}): Promise<T> {
     const url = new URL(path, base)
     if (url.origin !== origin) throw new Error(`${what}: refused to follow ${url.origin}`)
     for (let tries = 0; ; tries++) {
       let response: Response
       let text: string
       try {
+        const raw = body instanceof Uint8Array
         response = await fetch(url, {
           method, redirect: 'manual', signal: AbortSignal.timeout(options.answerMs ?? ANSWER_MS),
-          headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': raw ? 'application/octet-stream' : 'application/json' }), ...headers },
+          ...(body === undefined ? {} : { body: raw ? body as BodyInit : JSON.stringify(body) }),
         })
         text = await response.text()
       } catch (error) {
@@ -85,12 +86,12 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   }
 
   const ref = (id: string) => `/v1/boxes/${encodeURIComponent(id)}`
-  let org: Promise<{ name: string; snapshots: number | null; sizes: string[]; gateway: { host: string; publicKey: string } | null }> | undefined
-  const me = () => org ??= request<{ orgs: { name: string; quotas?: { maxSavedSnapshots: number | null; allowedBoxSizes: string[] } }[]; sshGateway?: { host: string; publicKey: string } }>('who am I', 'GET', '/v1/me')
+  let org: Promise<{ id: string; name: string; snapshots: number | null; sizes: string[]; gateway: { host: string; publicKey: string } | null }> | undefined
+  const me = () => org ??= request<{ orgs: { id: string; name: string; quotas?: { maxSavedSnapshots: number | null; allowedBoxSizes: string[] } }[]; sshGateway?: { host: string; publicKey: string } }>('who am I', 'GET', '/v1/me')
     .then((m) => {
       const first = m.orgs[0]
       if (!first) throw new Error('Cubicle: this API key belongs to no organization')
-      return { name: first.name, snapshots: first.quotas?.maxSavedSnapshots ?? null, sizes: first.quotas?.allowedBoxSizes ?? SIZES.map((s) => s.id), gateway: m.sshGateway ?? null }
+      return { id: first.id, name: first.name, snapshots: first.quotas?.maxSavedSnapshots ?? null, sizes: first.quotas?.allowedBoxSizes ?? SIZES.map((s) => s.id), gateway: m.sshGateway ?? null }
     })
     .catch((error) => { org = undefined; throw error })
 
@@ -129,7 +130,9 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
   }
 
   return {
+    id: 'cubicle',
     name: 'Cubicle',
+    async account() { return (await me()).id },
     sizes: () => SIZES,
     async limits() { const m = await me(); return { snapshots: m.snapshots, sizes: m.sizes } },
     async hostKey() { return (await me()).gateway },
@@ -183,6 +186,7 @@ export function cubicle(key: string, options: CubicleOptions = {}): Provider {
       }
     },
     async setIdle(id, seconds) { await request('update Box', 'PATCH', ref(id), { pauseOnIdleSeconds: seconds }) },
+    async write(id, path, bytes) { await request('write file', 'PUT', `${ref(id)}/files?path=${encodeURIComponent(path)}`, bytes) },
     async exec(id, argv, options: RunOptions = {}): Promise<Ran> {
       const ran = await request<{ stdout: string | null; stderr: string | null; state: Ran['state']; exitCode: number | null; failure: string | null }>(
         'run command', 'POST', `${ref(id)}/commands`,

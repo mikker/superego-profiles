@@ -3,12 +3,15 @@
 import type { ExtensionAbout } from 'superego'
 
 export const about = {
-  name: 'cloud-machines', version: '0.1.0', api: '^5.84', title: 'Cloud machines', group: 'around',
+  name: 'cloud-machines', version: '0.1.0', api: '^5.96', title: 'Cloud machines', group: 'around',
   description: 'Cloud VMs as Superego machines, prepared for a project by its .agents/setup, asleep when nothing works there (Cubicle).',
 } satisfies ExtensionAbout
 
 export const KEY = {
+  /** Where Cubicle's key was before each provider had its own: moved from there. */
   apiKey: 'cloud-machines.api-key',
+  /** A provider's key, by its id. */
+  cubicle: 'cloud-machines.cubicle.api-key',
   idleMinutes: 'cloud-machines.idleMinutes',
   fromSource: 'cloud-machines.superegoFromSource',
   superego: 'cloud-machines.superegoCheckout',
@@ -16,11 +19,11 @@ export const KEY = {
 
 /** The project setting: the environment its machines get, and whether its prepared disk may be saved as a template. */
 export const PROJECT_SETTING = 'cloudMachines'
-export type ProjectChoice = { environment?: string | null; saveTemplate?: boolean }
+export type ProjectChoice = { size?: string; environment?: string | null; saveTemplate?: boolean }
 
 export const ACTIONS = {
   create: 'cloud-machines.create', retry: 'cloud-machines.retry', remove: 'cloud-machines.delete',
-  wake: 'cloud-machines.wake', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
+  removeLeft: 'cloud-machines.deleteLeftBehind', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
   rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
 } as const
 export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work' } as const
@@ -31,18 +34,22 @@ export const PAGE = 'cloud-machines.page'
 export const LABEL = 'superego-cloud-machines'
 export const RECORD_LABEL = 'superego-cloud-machine'
 
+/** The providers there are, by the id each is recorded under: what the user calls them. */
+export const PROVIDER_NAMES: Record<string, string> = { cubicle: 'Cubicle' }
+export const KIND_ICON = 'cloud'
+
 /** What Delete's dialog says of a machine: what isn't landed (and whether that's as of now), what works there now. */
 export type Before = { work: Work | null; fresh: boolean; failed?: string; working: string[]; waiting: string[] }
 
 /** How a machine reads in the list. */
 export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'setup failed' | 'failed' | 'deleting' | 'unknown' | 'template'
 
-export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'daemon' | 'resume' | 'discard'
+export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'daemon' | 'resume' | 'add' | 'discard'
 export const STEP_WORDS: Record<Step, string> = {
   box: 'Creating the Box', claim: 'Claiming it', tools: 'Installing the basics', superego: 'Installing Superego',
   'base-template': 'Saving the base template', checkout: 'Copying the checkout', setup: 'Running .agents/setup',
   'project-template': 'Saving the project template', daemon: 'Starting Superego', resume: 'Running .agents/resume',
-  discard: 'Removing the builder',
+  add: 'Adding it', discard: 'Removing the builder',
 }
 
 export type StepLog = { step: Step; state: 'running' | 'done' | 'failed' | 'skipped'; at: number; note?: string }
@@ -56,7 +63,12 @@ export type MachineView = {
   name: string
   shown: Shown
   size: string
-  project?: { id: string; name: string }
+  project?: { id?: string; name: string }
+  provider: string
+  /** The core has the say over it: it wakes and deletes it. */
+  owned?: true
+  /** The one thread it's for (a start's id until it's one). */
+  thread?: string
   environment?: string
   link?: string
   steps: StepLog[]
@@ -74,9 +86,9 @@ export type MachineView = {
   workFresh?: boolean
 }
 
-export type TemplateView = { snapshot: string; kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
+export type TemplateView = { snapshot: string; provider: string; kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
 
-export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[] }
+export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[]; left?: { box: string; name: string }[] }
 
 export type Options = {
   projects: { id: string; name: string; environment?: string | null; saveTemplate?: boolean; hasSetup?: boolean }[]

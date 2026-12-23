@@ -7,6 +7,8 @@ import { sizeOrder } from './shared.ts'
 
 export type Template = {
   snapshot: string
+  /** Whose snapshot it is, by the provider's id. */
+  provider: string
   kind: 'base' | 'project'
   project?: string
   setupHash?: string | null

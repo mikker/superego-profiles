@@ -33,7 +33,8 @@ it('6: says when nothing can run a model there', async () => {
   w.machines.answers['agent.models'] = () => ({ models: [] })
   const { id } = await w.create()
   const m = await w.until(id, (x) => x.shown === 'awake', 'awake')
-  expect(m.warnings.join()).toMatch(/No model signed in there/)
+  w.machines.show(m.link!, [])
+  await w.until(id, (x) => /No model signed in there/.test(x.warnings.join()), 'said')
 }, 30_000)
 
 it('8, 9, 10: a project named Superego, a failing pre-push hook and a token in its origin', async () => {
@@ -69,18 +70,19 @@ it('11: pins Cubicle’s ssh host key before connecting, and stops on a differen
   expect(w2.machines.links.size).toBe(0)
 }, 40_000)
 
-it('12: a Box that failed shows so with Retry, and a start Cubicle has no room for says that plainly', async () => {
-  const w = await world({ idleMs: 200 })
+it('12: a Box that failed reads as stopped, shows so with Retry (a wake), and a start Cubicle has no room for says that plainly', async () => {
+  const w = await world()
   const { id } = await w.create()
   const m = await w.until(id, (x) => x.shown === 'awake', 'awake')
-  w.machines.links.get(m.link!)!.enabled = false
   w.box(id).state = 'failed'
   w.box(id).failure = 'The guest shut down'
+  await w.machines.core.look(m.link!)
+  expect(w.machines.links.get(m.link!)!.state).toBe('asleep')
   const failed = await w.until(id, (x) => x.shown === 'failed', 'failed')
   expect(failed).toMatchObject({ retry: 'wake', warnings: ['The Box failed: The guest shut down'] })
   w.fake.fault({ route: 'start', status: 503, code: 'capacity' })
-  await expect(w.daemon.dispatch(ACTIONS.wake, { id })).rejects.toThrow('Waking failed: Cubicle has no room for it right now: Retry in a few minutes')
-  await w.daemon.dispatch(ACTIONS.wake, { id })
+  await expect(w.machines.core.wake(m.link!)).rejects.toThrow('Cubicle has no room for it right now: Retry in a few minutes')
+  await w.machines.core.wake(m.link!)
   await w.until(id, (x) => x.shown === 'awake', 'awake again')
 }, 30_000)
 

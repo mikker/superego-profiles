@@ -56,7 +56,11 @@ export type NewBox = {
 }
 
 export interface Provider {
+  /** What it's recorded by, with every machine, template and key. */
+  readonly id: string
   readonly name: string
+  /** Whose account the key is for, by an id that stays: a Box one account can't see may be another's, not gone. */
+  account(): Promise<string>
   sizes(): Size[]
   /** What this account may have at once: snapshots saved (null: no limit). */
   limits(): Promise<{ snapshots: number | null; sizes: string[] }>
@@ -75,6 +79,8 @@ export interface Provider {
   pause(id: string): Promise<Box>
   remove(id: string): Promise<void>
   setIdle(id: string, seconds: number | null): Promise<void>
+  /** `bytes` as the file at `path` (from its home) there, its owner's alone to read, in place of what was there. */
+  write(id: string, path: string, bytes: Uint8Array): Promise<void>
   /** A short command, waited for (a minute at most), its output whole. */
   exec(id: string, argv: string[], options?: RunOptions): Promise<Ran>
   /** A long one, started: follow it with `output` and `command`. */

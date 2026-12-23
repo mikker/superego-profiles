@@ -53,7 +53,7 @@ const setup: Script = async (box, [dir = '', limit = '1200'], say, { env, signal
   await mkdir(logs, { recursive: true })
   const log = join(logs, 'setup.log')
   await writeFile(log, '')
-  const both = (text: string) => { say(text); void appendFile(log, text) }
+  const both = (text: string) => { say(text); void appendFile(log, text).catch(() => { /* Its Box is gone. */ }) }
   both('cloud-machines: running .agents/setup in a session of its own (stand-in)\n')
   const started = Date.now()
   const { code, timedOut } = await runGroup(file, repo, { ...env, SUPEREGO_CLOUD: '1', PATH: pathOf(box.home) }, both, Number(limit) * 1000, signal)

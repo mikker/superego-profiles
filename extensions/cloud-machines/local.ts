@@ -34,7 +34,7 @@ export const git: Git = {
       void Promise.all([group.exited, closed]).then(([{ code, stopped }]) => {
         clearTimeout(timer)
         if (code === 0 && !stopped) resolve(out.trim())
-        else reject(new Error(`git ${args[0]} failed${stopped ? ' (timed out)' : ''}: ${(err || out).trim().split('\n').slice(-4).join(' ')}`))
+        else reject(new Error(`git ${args[0]} failed${stopped ? ' (timed out)' : ''}: ${(err || out).trim().split('\n').filter((line) => !line.startsWith('remote:')).slice(-4).join(' ')}`))
       })
     })
   },
@@ -43,7 +43,7 @@ export const git: Git = {
 /** A checkout's branch and commit, as it is now. */
 export async function headOf(g: Git, dir: string) {
   const commit = await g.run(dir, ['rev-parse', 'HEAD'])
-  const branch = await g.run(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => 'main')
+  const branch = await g.run(dir, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => undefined)
   return { commit, branch }
 }
 
@@ -103,10 +103,10 @@ export async function superegoRelease(g: Git, dir: string, url: string): Promise
   return { dir, commit: await g.run(dir, ['rev-parse', `${tag}^{commit}`]), name: tag, ...(warning ? { warning } : {}) }
 }
 
-/** `commit` to `branch` of the checkout at `url` (a Box's, over ssh), forced: the checkout there is the Box's copy. */
-export async function push(g: Git, dir: string, url: string, commit: string, branch: string) {
+/** `commit` to `ref` of the checkout at `url` (a Box's, over ssh), forced: the checkout there is the Box's copy. */
+export async function push(g: Git, dir: string, url: string, commit: string, ref: string) {
   // Not the repository's own pre-push hooks: this copies a commit to a Box, it publishes nothing.
-  await g.run(dir, ['push', '--quiet', '--force', '--no-verify', url, `${commit}:refs/heads/${branch}`])
+  await g.run(dir, ['push', '--quiet', '--force', '--no-verify', url, `${commit}:${ref}`])
 }
 
 /**

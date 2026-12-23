@@ -1,7 +1,6 @@
 // cloud-machines, UI half: a page in the sidebar's footer listing this extension's machines (how each stands, its
 // size, what it has cost so far as an estimate) with what can be done to each, the templates, and New. Everything that
-// spends money or deletes goes through the daemon half's consent actions, so only the user does it from here. Opening a
-// thread of a machine that sleeps wakes it.
+// spends money or deletes goes through the daemon half's consent actions, so only the user does it from here.
 import { useEffect, useState } from 'react'
 import {
   Button, call, ConfirmDialog, defineUiExtension, Dialog, Glyph, has, HardDrivesIcon, PaneMessage, Select, Switch, TextField,
@@ -103,13 +102,14 @@ function Delete({ machine, m, onClose }: { machine: MachineEntry; m: MachineView
   return (
     <ConfirmDialog title={`Delete ${m.name}?`} tone="danger" confirmLabel="Delete"
       description={`${words ? `${words} ` : ''}Its Box and disk go; this can't be undone.`}
-      onConfirm={() => dispatch(ACTIONS.remove, { id: m.id }, { machine: machine.id }).then(() => {})} onClose={onClose} />
+      onConfirm={() => (m.owned ? dispatch('machine.delete', { id: m.link, thread: m.thread ?? null }, { machine: machine.id }) : dispatch(ACTIONS.remove, { id: m.id }, { machine: machine.id })).then(() => {})} onClose={onClose} />
   )
 }
 
 function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
   const { act, error } = useAct(machine)
   const [open, setOpen] = useState<'log' | 'delete'>()
+  const wake = () => act('machine.wake', { id: m.link })
   const busy = m.shown === 'creating' || m.shown === 'setting up' || m.shown === 'waking' || m.shown === 'deleting' || m.shown === 'template'
   return (
     <li className="cm-row">
@@ -137,13 +137,13 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
       {error && <p className="cm-row__error superego-selectable">{error}</p>}
       <div className="cm-row__actions">
         {m.retry && !m.template && (
-          <Button variant="primary" onClick={() => void act(m.retry === 'wake' ? ACTIONS.wake : ACTIONS.retry, { id: m.id }).catch(() => {})}>Retry</Button>
+          <Button variant="primary" onClick={() => void (m.retry === 'wake' ? wake() : act(ACTIONS.retry, { id: m.id })).catch(() => {})}>Retry</Button>
         )}
-        {m.shown === 'asleep' && <Button onClick={() => void act(ACTIONS.wake, { id: m.id }).catch(() => {})}>Wake</Button>}
+        {m.shown === 'asleep' && <Button onClick={() => void wake().catch(() => {})}>Wake</Button>}
         {(m.shown === 'awake' || m.shown === 'setup failed') && <Button onClick={() => void act(ACTIONS.sleep, { id: m.id }).catch(() => {})}>Sleep</Button>}
         <Button variant="ghost" onClick={() => setOpen('log')}>{m.setup ? 'Setup log' : 'Log'}</Button>
-        {m.project && !busy && (m.shown === 'awake' || m.shown === 'asleep' || m.shown === 'setup failed') && (
-          <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>{m.shown === 'asleep' ? 'Wake and run setup' : 'Run setup again'}</Button>
+        {m.project && !busy && (m.shown === 'awake' || m.shown === 'setup failed') && (
+          <Button variant="ghost" onClick={() => void act(ACTIONS.setup, { id: m.id }).catch(() => {})}>Run setup again</Button>
         )}
         {m.shown !== 'deleting' && <Button variant="ghost" className="cm-row__delete" onClick={() => setOpen('delete')}>Delete</Button>}
       </div>
@@ -293,15 +293,6 @@ export default defineUiExtension({
   setup(superego) {
     superego.style(STYLES)
     superego.destination({ id: PAGE, label: 'Cloud machines', icon: <HardDrivesIcon size={14} />, component: CloudMachines, count: Count })
-    // A thread of a sleeping cloud machine opened: woken (its daemon there answers once it's up).
-    superego.on('select', ({ selection }) => {
-      if (!selection) return
-      const there = superego.window.machines.find((m) => m.id === selection.machine)
-      if (there?.state !== 'disabled') return
-      const home = superego.window.machines.find((m) => !m.remote && has(m, `ext:${about.name}`)) ?? superego.window.machines.find((m) => has(m, `ext:${about.name}`))
-      if (!home) return
-      void superego.dispatch(ACTIONS.wake, { link: selection.machine }, { machine: home.id }).catch((error: Error) => console.error(`cloud-machines: waking: ${error.message}`))
-    })
   },
 })
 

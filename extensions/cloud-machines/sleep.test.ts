@@ -19,32 +19,34 @@ it('keeps a Box awake while its agents work, never sleeps it while one works or 
   await w.daemon.until(() => w.fake.commandsOf(box.id).some((c) => c.argv[3] === 'keep-awake.sh' && c.state === 'running'), 'keep-awake running')
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/Not now: a thread there is working/)
   await new Promise((r) => setTimeout(r, 900))
-  expect(w.machines.links.get(link)!.enabled).toBe(true)
+  expect(w.machines.links.get(link)!.state).toBe('connected')
   expect(box.state).toBe('running')
   // Waiting on you: not working, and still not let sleep.
   await writeFile(join(box.home, 'threads.json'), '[]')
   w.machines.show(link, [testThread({ id: 't1', status: { state: 'blocked', msg: 'Which one?' } })])
   await w.daemon.until(() => !w.fake.commandsOf(box.id).some((c) => c.argv[3] === 'keep-awake.sh' && c.state === 'running'), 'keep-awake ended', 10_000)
   await new Promise((r) => setTimeout(r, 900))
-  expect(w.machines.links.get(link)!.enabled).toBe(true)
+  expect(w.machines.links.get(link)!.state).toBe('connected')
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/waits on you/)
-  // A snoozed thread working (out of the list the watch follows): asked for apart, and it holds the machine up too.
+  // A snoozed thread working (out of the list the watch follows): the core looks at those too, and refuses.
   w.machines.show(link, [idle('t1')])
   flags.snoozedWorking = true
-  await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/a snoozed thread there is working/)
+  await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/Not now: a thread is working there/)
   flags.snoozedWorking = false
-  // Answered and done: it sleeps, the machine disabled first so Superego's reconnect doesn't wake it, its work noted.
+  // Answered and done: the core is asked to put it to sleep, its work noted first.
   const asleep = await w.until(id, (m) => m.shown === 'asleep', 'asleep', 10_000)
-  expect(w.machines.links.get(link)!.enabled).toBe(false)
+  expect(w.machines.links.get(link)!.state).toBe('asleep')
   expect(box.state).toBe('paused')
   expect(asleep.work).toMatchObject({ branches: [], dirty: [] })
-  const order = w.machines.calls.filter((c) => c.method === 'disable').length
-  expect(order).toBe(1)
-  // Wake: started, enabled, .agents/resume run.
-  await w.daemon.dispatch(ACTIONS.wake, { id })
+  expect(asleep.workFresh).toBe(true)
+  // A start and stop in between, nothing linked to it: what was read of its work still stands.
+  await w.machines.core.refresh(link)
+  expect(w.machine(id)!.workFresh).toBe(true)
+  // Woken by the core: started, .agents/resume run.
+  await w.machines.core.wake(link)
   await w.until(id, (m) => m.shown === 'awake', 'awake again')
   expect(box.state).toBe('running')
-  expect(w.machines.links.get(link)!.enabled).toBe(true)
+  expect(w.machines.links.get(link)!.state).toBe('connected')
   expect((await w.daemon.call<{ text: string }>('cloud-machines.log', { id, kind: 'resume' })).text).toContain('resumed')
 }, 40_000)
 
@@ -56,20 +58,14 @@ it('never loses a lane that finished while nobody looked: the machine stays up u
   const machineId = box.labels[LABEL]!
   const lane = (state: 'working' | 'idle', activeAt: number) => testThread({ id: 'lane', title: 'Fix the dates', status: { state }, activeAt, parentAt: { machine: machineId, thread: 'lead-1' } })
   w.machines.show(m.link!, [lane('working', 1)])
-  // The user's computer sleeps; the lane finishes; the Box sleeps by its idle timer; nobody reads anything.
-  w.machines.show(m.link!, null)
-  box.state = 'paused'
-  await new Promise((r) => setTimeout(r, 600))
-  expect(w.machines.links.get(m.link!)!.enabled).toBe(true)
-  // The computer's back: Superego's reconnect wakes the Box, and the lane is seen finished. Not disabled before the grace.
-  box.state = 'running'
+  // It finishes, and the machine is idle: not put to sleep before the grace.
   w.machines.show(m.link!, [lane('idle', 2)])
   await new Promise((r) => setTimeout(r, 700))
-  expect(w.machines.links.get(m.link!)!.enabled).toBe(true)
+  expect(w.machines.links.get(m.link!)!.state).toBe('connected')
   await expect(w.daemon.dispatch(ACTIONS.sleep, { id })).rejects.toThrow(/a lane there finished/)
   // Grace over: it sleeps.
   await w.until(id, (x) => x.shown === 'asleep', 'asleep after grace', 10_000)
-  expect(w.machines.links.get(m.link!)!.enabled).toBe(false)
+  expect(w.machines.links.get(m.link!)!.state).toBe('asleep')
 }, 30_000)
 
 it('takes back keep-awake after a restart rather than starting a second, and starts another once one ended while work goes on', async () => {

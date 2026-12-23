@@ -18,7 +18,7 @@ it('makes a machine for a project: a labelled Box, Superego and the checkout pus
   expect(name).toMatch(/^acme-app-/)
   expect(m.steps.map((s) => `${s.step}:${s.state}`)).toEqual([
     'box:done', 'claim:done', 'tools:done', 'superego:done', 'base-template:done', 'checkout:done', 'setup:done',
-    'project-template:skipped', 'daemon:done', 'resume:done', 'discard:skipped',
+    'project-template:skipped', 'daemon:done', 'resume:done', 'add:done', 'discard:skipped',
   ])
   expect(m.setup).toMatchObject({ state: 'ok', code: 0 })
   expect(m.warnings).toEqual([])
@@ -34,8 +34,8 @@ it('makes a machine for a project: a labelled Box, Superego and the checkout pus
   expect(await readFile(join(box.home, 'dev', 'acme-app', 'config', 'master.key'), 'utf8')).toBe(`${MASTER_KEY}\n`)
   expect(await readFile(join(box.home, '.gitconfig'), 'utf8')).toContain('m@example.com')
   // A machine: added by its ssh address, joined to the project at the checkout's folder there.
-  expect([...w.machines.links.values()]).toEqual([{ target: `${box.id}@ssh.cubicle.test`, label: name, enabled: true }])
-  expect(w.machines.calls.find((c) => c.method === 'project.join')).toMatchObject({ params: { project: { id: w.project.id }, path: join(box.home, 'dev', 'acme-app') } })
+  expect([...w.machines.links.values()]).toEqual([{ target: `${box.id}@ssh.cubicle.test`, label: name, owner: 'cloud-machines', kind: { icon: 'cloud', detail: 'Cubicle', noun: 'VM' }, state: 'connected' }])
+  expect(JSON.parse(await readFile(join(box.home, 'joined.json'), 'utf8'))).toMatchObject({ project: { id: w.project.id }, path: join(box.home, 'dev', 'acme-app') })
   // The base template: saved from a clean Box before it became a machine; no project template (not chosen).
   expect([...w.fake.snapshots.values()].map((s) => s.name)).toEqual([expect.stringMatching(/^sgcm-base-[0-9a-f]{7}$/)])
   expect(w.overview.value.templates).toEqual([expect.objectContaining({ kind: 'base', size: 'small' })])
@@ -123,8 +123,7 @@ it('never runs setup on a machine it didn’t make, and never touches a Box with
   const before = w.fake.commandsOf(box.id).length
   box.labels = {}
   await expect(w.daemon.dispatch(ACTIONS.setup, { id })).rejects.toThrow()
-  await w.until(id, (m) => m.warnings.some((x) => /didn't run|isn't a Box/.test(x)) || m.setup?.state === 'failed', 'refused', 5_000).catch(() => undefined)
-  await expect(w.daemon.dispatch(ACTIONS.remove, { id })).rejects.toThrow(/isn't a Box this machine's cloud-machines made/)
+  await expect(w.machines.core.delete(w.machine(id)!.link!)).rejects.toThrow(/isn't a Box this machine's cloud-machines made/)
   expect(w.fake.commandsOf(box.id).length).toBe(before)
   expect(w.fake.boxes.has(box.id)).toBe(true)
   // The others: never named in a request.
@@ -166,7 +165,8 @@ it('pauses a Box whose creation failed, then retries from the step that failed, 
   await w.overview.until((o) => !o.machines.some((m) => m.id === other.id), 'gone')
   expect(w.fake.boxes.size).toBe(1)
   // And the one that works, deleted: its machine taken off the list too.
-  await w.daemon.dispatch(ACTIONS.remove, { id })
+  await expect(w.daemon.dispatch(ACTIONS.remove, { id })).rejects.toThrow(/is deleted by Superego/)
+  await w.machines.core.delete(w.machine(id)!.link!)
   await w.overview.until((o) => o.machines.length === 0, 'all gone')
   expect(w.fake.boxes.size).toBe(0)
   expect(w.machines.links.size).toBe(0)

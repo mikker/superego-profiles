@@ -14,34 +14,17 @@ import { git, idle, repo, SETUP, working, world } from './test-world.ts'
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-it('B1: a machine that fails once added is disabled before its Box is paused, so the reconnect can’t wake it; Retry enables it again', async () => {
-  const w = await world()
-  w.machines.answers['project.join'] = () => { throw new Error('join refused') }
+it('B1: one whose project can’t be joined there fails before it’s added, its Box paused; Retry goes on from there', async () => {
+  let refuse = true
+  const w = await world({ scripts: { 'join.sh': (_box, _args, say) => { if (refuse) say('a secret the CLI printed\n'); return refuse ? 1 : 0 } } })
   const { id } = await w.create()
   const m = await w.until(id, (x) => x.shown === 'failed', 'failed')
-  expect(m.error).toBe('Starting Superego failed: join refused')
-  await wait(400)
+  expect(m.error).toBe('Starting Superego failed: join.sh exited 1')
   expect(w.box(id).state).toBe('paused')
-  expect(w.machines.links.get('link-1')!.enabled).toBe(false)
-  delete w.machines.answers['project.join']
+  expect(w.machines.links.size).toBe(0)
+  refuse = false
   await w.daemon.dispatch(ACTIONS.retry, { id })
   await w.until(id, (x) => x.shown === 'awake', 'awake after retry')
-  expect(w.machines.links.get('link-1')!.enabled).toBe(true)
-}, 30_000)
-
-it('B1: a wake that never connects disables the machine again and pauses its Box, saying so, with Retry', async () => {
-  const w = await world({ idleMs: 200, connectMs: 300 })
-  const { id } = await w.create()
-  const m = await w.until(id, (x) => x.shown === 'awake', 'awake')
-  w.machines.show(m.link!, [idle('t1')])
-  await w.until(id, (x) => x.shown === 'asleep', 'asleep', 10_000)
-  w.machines.state.stuck = true
-  await expect(w.daemon.dispatch(ACTIONS.wake, { id })).rejects.toThrow(/Waking failed: Superego there didn't answer/)
-  const after = await w.until(id, (x) => x.shown === 'asleep' && x.retry === 'wake', 'asleep again')
-  expect(after.warnings.join()).toContain('Waking failed')
-  await wait(300)
-  expect(w.machines.links.get(m.link!)!.enabled).toBe(false)
-  expect(w.box(id).state).toBe('paused')
 }, 30_000)
 
 it('B2: a Box that ends failed is recorded, taken up again by Retry rather than a second made, and deleted by Delete', async () => {
@@ -115,8 +98,9 @@ it('4: a Box that slept by its idle timer warns before deletion that its work wa
   let before = await w.daemon.call<Before>('cloud-machines.work', { id })
   expect(before).toMatchObject({ fresh: true, working: ['t1'], waiting: [] })
   w.machines.show(m.link!, [idle('t1')])
-  w.machines.links.get(m.link!)!.enabled = false // as if the computer were away: nothing reconnects
+  // As if the computer were away: its idle timer stops it, and the core finds it so as it's back.
   w.box(id).state = 'paused'
+  await w.machines.core.look(m.link!)
   await w.until(id, (x) => x.shown === 'asleep', 'slept by itself')
   w.box(id).expiresAt = new Date(Date.now() + 2 * 24 * 3600_000).toISOString()
   const warned = await w.until(id, (x) => x.warnings.some((s) => s.includes('deleted in 2 days')), 'warned')

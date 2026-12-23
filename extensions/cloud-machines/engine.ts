@@ -1,32 +1,50 @@
 // The work, apart from Superego's API so tests can drive it: making a cloud machine step by step (each step resumable
-// across a daemon restart and retried from where it failed), running a project's .agents/setup and .agents/resume,
-// keeping a Box awake while its agents work and letting it sleep once nothing does, waking it, deleting it.
+// across a daemon restart and retried from where it failed), for one thread (`prepare`, a place's) or to keep; running a
+// project's .agents/setup and .agents/resume; saying when a machine may sleep; and what the core asks of the machines it
+// runs (`owner`: how one stands, start it, stop it, delete it).
+//
+// The core has the say over a machine once it's added: it links to it, puts it to sleep, wakes and deletes it, one thing
+// at a time, asking here. Nothing here starts or stops the Box of a machine that's been added but as it's asked to.
 //
 // Every call that changes a Box goes through `guarded`: it must carry this machine's label, so nothing here ever
 // touches a Box it didn't make. A project's scripts run only through the provider's API on such a Box (and refuse on
 // any other: guard.sh), never on this computer or a machine added by hand.
 import { setTimeout as sleep } from 'node:timers/promises'
-import { RpcError, type MachineEntry, type ThreadInfo, type WorktreeStatus } from 'superego'
-import { ended, ProviderError, type Box, type Command, type Provider, type Size } from './provider.ts'
+import { RpcError, type JobHandle, type MachineEntry, type MachineKind, type MachineOwner, type MachineStands, type PlaceStart, type ThreadInfo, type WorktreeStatus } from 'superego'
+import { ended, ProviderError, type Box, type Command, type NewBox, type Provider, type Size } from './provider.ts'
 import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git, type SuperegoSource } from './local.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
-  LABEL, RECORD_LABEL, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
+  KIND_ICON, LABEL, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
 } from './shared.ts'
 
 /** Where Superego is installed on a Box: apart from every project's checkout (one called Superego too). */
 export const SUPEREGO_DIR = '.superego-cloud/superego'
 
-export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'daemon', 'resume', 'discard']
+export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'daemon', 'resume', 'add', 'discard']
 
 export type Rec = {
   id: string
+  /** The Box's; `label`, what the user calls it (its thread's title). */
   name: string
+  label?: string
   size: string
   environment?: string
   /** `machine`: one to work on; `template`: a builder Box, deleted once its template is saved (Rebuild). */
   purpose: 'machine' | 'template'
-  project?: { id: string; name: string; slug: string; source: string }
+  /** Whose Box it is: the provider's id, and the account it's in there. */
+  provider: string
+  account?: string
+  /** The start (`PlaceStart.id`) of the one thread it's made for. Absent: made to keep. */
+  start?: string
+  /** `id`: the project's here; absent for a folder in none. `source`: the checkout it's pushed from. */
+  project?: { id?: string; name: string; slug: string; source: string }
+  /** What it gets of the checkout: a commit, the branch that was on, and the branch to be on there (else that one). */
+  given?: { commit: string; base: string; branch?: string; sub?: string }
+  /** A create asked for, until it's known whether a Box came of it: asked again as it was, it's never a second. */
+  creating?: NewBox
+  /** How many creates are settled: the next one's Idempotency-Key. */
+  creates?: number
   saveTemplate: boolean
   createdAt: number
   phase: 'creating' | 'ready' | 'failed' | 'deleting'
@@ -52,13 +70,13 @@ export type Rec = {
   /** Long commands in flight, by step (and `keep-awake`, `rerun-setup`): followed again after a restart. */
   commands: Record<string, string>
   warnings: Record<string, string>
-  asleep: boolean
-  waking?: boolean
   lastBusyAt: number
   /** Lanes there (started from this machine) that finished, as first seen: the machine stays up a while after. */
   lanes: Record<string, Lane>
   /** When it last went to sleep: work read before then is what it had. */
   sleptAt?: number
+  /** Asked to sleep: its work was read from this moment on, so it's what it sleeps with. */
+  readSince?: number
   /** How the provider last said its Box stands. */
   boxState?: string
   /** How many times setup was run again on it: the next one's Idempotency-Key. */
@@ -78,21 +96,30 @@ export type Rec = {
  */
 export type Lane = { activeAt: number; seenAt: number; title?: string; branch?: string; unlanded?: boolean }
 
-export type Kept = { version: 1; machines: Rec[]; templates: Template[] }
+/** A Box with this extension's label that no record here knows: stopped, and shown for the user to delete. */
+export type Left = { provider: string; box: string; name: string }
+
+export type Kept = { version: 1; machines: Rec[]; templates: Template[]; left?: Left[] }
 export const EMPTY: Kept = { version: 1, machines: [], templates: [] }
 
 export type Host = {
-  /** A machine reached with ssh at `target`, by the link id it's given. */
-  add(target: string, label: string): Promise<string>
-  update(link: string, enabled: boolean): Promise<void>
+  /** An owned machine reached with ssh at `target`, by the id it's given; `thread`, the start it's for. */
+  add(machine: { target: string; label: string; kind: MachineKind; thread?: string }): Promise<string>
+  /** How the machines it adds are run, and those it added before it said so, to take over. Once. */
+  own(owner: MachineOwner, claim: { id: string; target: string; kind: MachineKind }[]): void
+  /** The core puts it to sleep: refused (`busy`) while anything there works. */
+  sleep(link: string): Promise<unknown>
+  /** Take one off the list that isn't owned (added before there were owned ones). */
   remove(link: string): Promise<void>
-  entry(link: string): MachineEntry | undefined
+  entries(): MachineEntry[]
   watch(link: string, listener: (threads: ThreadInfo[] | null) => void): () => void
   call(link: string, method: string, params: unknown): Promise<unknown>
   /** This machine's projects as another machine joins them (`project.records`). */
   records(): Promise<{ id: string }[]>
   /** Where git pushes a folder of the Box (`dir`, from its home). */
   gitUrl(box: { target: string; home: string }, dir: string): string
+  /** Why this Superego can't run them, if it can't. */
+  lacking(): string | undefined
 }
 
 export type Logs = {
@@ -106,7 +133,6 @@ export type Timing = {
   tickMs: number
   /** A finished lane holds its machine up this long after it was first seen finished, for its lead to read it. */
   graceMs: number
-  connectMs: number
   pollMs: number
   quietSeconds: number
   keepAwakeEvery: number
@@ -117,20 +143,25 @@ export type Timing = {
   expiryWarnMs: number
   /** How long a finished lane's unlanded branch holds its machine up, for its lead to land it. */
   landingMs: number
+  /** With no machines, how often what may have been left behind is looked for. */
+  leftMs: number
   /** How long a snapshot may stay pending. */
   snapshotMs: number
   /** Nothing working this long, it sleeps: unset, the idle setting's minutes (a test's shorter). */
   idleMs?: number
 }
 export const TIMING: Timing = {
-  tickMs: 30_000, graceMs: 10 * 60_000, connectMs: 3 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
+  tickMs: 30_000, graceMs: 10 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
   keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, expiryWarnMs: 3 * 24 * 3600_000,
-  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000,
+  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000,
 }
 
 export type Deps = {
-  provider(): Promise<Provider>
+  /** A provider by its id, with the user's key for it; without one, a throw saying where it goes. */
+  provider(id: string): Promise<Provider>
   sizes: Size[]
+  /** This extension's name, as machines it owns say it. */
+  extension: string
   /** This daemon's id: every Box it makes is labelled with it. */
   machineId: string
   host: Host
@@ -149,7 +180,7 @@ export type Deps = {
   signal: AbortSignal
 }
 
-export type NewMachine = { name?: string; size: string; project?: string; environment?: string | null; saveTemplate?: boolean }
+export type NewMachine = { provider?: string; name?: string; size: string; project?: string; environment?: string | null; saveTemplate?: boolean }
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -162,6 +193,10 @@ export function plain(error: unknown): string {
   }
   return message(error)
 }
+/** The id of the record of a start, so what was made for it is found by it alone. */
+const idOf = (start: string) => `cm-${start.replace(/^start\./, '')}`
+/** Longer, a project's record is joined without its icon's bytes: a command's argument has an end. */
+const JOIN_BYTES = 100_000
 const random = () => Math.random().toString(36).slice(2, 6)
 export const slugOf = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project'
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
@@ -183,6 +218,8 @@ export function guarded(provider: Provider, machineId: string, ownsSnapshot: (id
   const guard = <A extends unknown[], R>(f: (id: string, ...rest: A) => Promise<R>) => async (id: string, ...rest: A) => { await own(id); return f(id, ...rest) }
   return {
     ...provider,
+    account: () => provider.account(),
+    write: guard(provider.write.bind(provider)),
     sizes: () => provider.sizes(),
     limits: () => provider.limits(),
     hostKey: () => provider.hostKey(),
@@ -228,11 +265,25 @@ export function createEngine(deps: Deps) {
   /** What each machine's threads were when last heard, and whether it's reachable now. */
   const seen = new Map<string, { threads: ThreadInfo[] | null; reachable: boolean; at: number }>()
   const starting = new Set<string>()
+  /** Asked for its models since it was last linked to. */
+  const modelled = new Set<string>()
+  /** Machines being added: asked about by the core before their ids are written down. */
+  const adding = new Set<Promise<unknown>>()
+  /** The job each record's making is followed by, while it is. */
+  const jobs = new Map<string, JobHandle>()
+  /** Whether the core has been told how these machines are run; and why it hasn't, meanwhile. */
+  let owning = false
+  let notOwning = 'Cloud machines is starting'
   let lastTick = Date.now()
+  let lookedAt = 0
   let problem: string | undefined
   const laneLooks = new Map<string, number>()
 
-  const provider = async () => guarded(await deps.provider(), deps.machineId, (id) => kept.templates.some((x) => x.snapshot === id))
+  const providerOf = async (id: string) => guarded(await deps.provider(id), deps.machineId, (id) => kept.templates.some((x) => x.snapshot === id))
+  const byLink = (link: string) => kept.machines.find((m) => m.link === link)
+  const entryOf = (rec: Rec) => rec.link ? deps.host.entries().find((e) => e.id === rec.link) : undefined
+  const isOwned = (rec: Rec) => entryOf(rec)?.owner === deps.extension
+  const kindOf = (rec: Rec): MachineKind => ({ icon: KIND_ICON, detail: PROVIDER_NAMES[rec.provider] ?? rec.provider, noun: 'VM' })
   const find = (id: string) => kept.machines.find((m) => m.id === id)
   const must = (id: string) => {
     const rec = find(id)
@@ -266,23 +317,25 @@ export function createEngine(deps: Deps) {
   }
 
   function log(rec: Rec, kind: string, text: string) {
-    return deps.logs.append(rec.id, kind, text.endsWith('\n') ? text : `${text}\n`).catch((error) => console.error(`cloud-machines: log: ${message(error)}`))
+    const line = text.endsWith('\n') ? text : `${text}\n`
+    if (kind === 'create') jobs.get(rec.id)?.log(line)
+    return deps.logs.append(rec.id, kind, line).catch((error) => console.error(`cloud-machines: log: ${message(error)}`))
   }
 
   // ---------------------------------------------------------------- commands on the Box
 
   async function exec(rec: Rec, argv: string[], options: { env?: Record<string, string>; timeoutSeconds?: number; log?: string } = {}) {
-    const p = await provider()
+    const p = await providerOf(rec.provider)
     const ran = await p.exec(rec.boxId!, argv, { timeoutSeconds: options.timeoutSeconds ?? 60, ...(options.env ? { env: options.env } : {}) })
     if (options.log) await log(rec, options.log, ran.stdout)
     if (ran.state !== 'complete') throw new Error(`${argv[3] ?? argv[0]} ${ran.state}${ran.failure ? `: ${ran.failure}` : ''}`)
-    if (ran.exitCode !== 0) throw new Error(`${argv[3] ?? argv[0]} exited ${ran.exitCode}: ${ran.stdout.trim().split('\n').slice(-3).join(' ')}`)
+    if (ran.exitCode !== 0) throw new Error(`${argv[3] ?? argv[0]} exited ${ran.exitCode}`)
     return ran
   }
 
   /** A long command: started once (its id kept, so a restart follows the same one), its output to `kind`'s log. */
   async function long(rec: Rec, slot: string, argv: string[], options: { timeoutSeconds: number; env?: Record<string, string>; kind: string; signal: AbortSignal }): Promise<Command> {
-    const p = await provider()
+    const p = await providerOf(rec.provider)
     const box = rec.boxId!
     let id = rec.commands[slot]
     if (id && !await p.command(box, id).catch(() => null)) id = undefined
@@ -295,12 +348,14 @@ export function createEngine(deps: Deps) {
     // Read whole from the start: the provider keeps a command's output, so a restart's log is never half.
     await deps.logs.reset(rec.id, options.kind)
     let offset = 0
+    const text = new TextDecoder()
     for (;;) {
       options.signal.throwIfAborted()
       try {
         for await (const chunk of p.output(box, id, offset, options.signal)) {
           offset += chunk.byteLength
           await deps.logs.append(rec.id, options.kind, chunk)
+          jobs.get(rec.id)?.log(text.decode(chunk, { stream: true }))
         }
       } catch (error) {
         if (options.signal.aborted) throw error
@@ -346,7 +401,7 @@ export function createEngine(deps: Deps) {
         if (rec.purpose === 'template' && !rec.project) return undefined
         if (from?.kind === 'project') return 'not from a clean Box'
         if (from?.kind === 'base' && from.superego === rec.superegoWanted) return 'current'
-        const current = kept.templates.find((x) => x.kind === 'base' && x.superego === rec.superegoWanted && sizeFits(x.size, rec.size))
+        const current = kept.templates.find((x) => x.kind === 'base' && x.provider === rec.provider && x.superego === rec.superegoWanted && sizeFits(x.size, rec.size))
         return current ? 'current' : undefined
       }
       case 'checkout': return rec.project ? undefined : 'no project'
@@ -357,11 +412,12 @@ export function createEngine(deps: Deps) {
         return undefined
       }
       case 'project-template':
-        if (!rec.project || !rec.saveTemplate) return rec.project ? 'not saved for this project' : 'no project'
+        if (!rec.project?.id || !rec.saveTemplate) return rec.project ? 'not saved for this project' : 'no project'
         if (!rec.setup?.inCreation || rec.setup.state !== 'ok') return 'setup didn’t run here'
         return undefined
       case 'daemon': return rec.purpose === 'machine' ? undefined : 'a builder'
       case 'resume': return rec.purpose === 'machine' && rec.project ? undefined : rec.project ? 'a builder' : 'no project'
+      case 'add': return rec.purpose === 'machine' ? undefined : 'a builder'
       case 'discard': return rec.purpose === 'template' ? undefined : 'kept'
       default: return undefined
     }
@@ -370,31 +426,39 @@ export function createEngine(deps: Deps) {
 
   const steps: Record<Step, (rec: Rec, signal: AbortSignal) => Promise<string | void>> = {
     async box(rec) {
-      const p = await provider()
-      // Its Box, if one was made already (recorded, or made by a request whose answer never came back: a restart,
-      // a timeout): taken up again, never a second one.
-      let found = rec.boxId ? await p.get(rec.boxId) : null
-      if (!found) found = (await p.list({ [RECORD_LABEL]: rec.id }))[0] ?? null
+      const p = await providerOf(rec.provider)
+      if (!rec.account) { const account = await p.account(); await change(rec.id, (r) => { r.account = account }) }
       let note: string | undefined
+      // Its Box, if one was made already (recorded, or made by a request whose answer never came back: a restart, a
+      // timeout): taken up again, never a second one.
+      let found = rec.boxId ? await stands(rec, p) : null
+      if (!found) found = (await p.list({ [RECORD_LABEL]: rec.id })).find((b) => b.state !== 'deleting') ?? null
+      if (!found && rec.creating) found = await asked(rec, p)
       if (!found) {
+        const mine = kept.templates.filter((x) => x.provider === rec.provider)
         const template = rec.purpose === 'template'
-          ? rec.project ? pick(kept.templates.filter((x) => x.kind === 'base'), { superego: rec.superegoWanted!, size: rec.size }) : undefined
-          : pick(kept.templates, { ...(rec.project ? { project: rec.project.id } : {}), superego: rec.superegoWanted!, size: rec.size })
+          ? rec.project ? pick(mine.filter((x) => x.kind === 'base'), { superego: rec.superegoWanted!, size: rec.size }) : undefined
+          : pick(mine, { ...(rec.project?.id ? { project: rec.project.id } : {}), superego: rec.superegoWanted!, size: rec.size })
         const from: Rec['from'] = template
           ? { kind: template.kind, snapshot: template.snapshot, superego: template.superego, ...(template.kind === 'project' ? { setupHash: template.setupHash ?? null, ...(template.checkout ? { checkout: template.checkout } : {}) } : {}) }
           : { kind: 'image' }
-        await change(rec.id, (r) => { r.from = from })
+        const box: NewBox = {
+          name: rec.name, size: rec.size, labels: { [LABEL]: deps.machineId, [RECORD_LABEL]: rec.id },
+          ...(rec.environment ? { environment: rec.environment } : {}),
+          ...(template ? { template: template.snapshot } : {}),
+          idleSeconds: deps.idleSeconds(), key: `${rec.id}-box-${rec.creates ?? 0}`,
+        }
+        // On disk before it's asked for: whatever happens, this is the one there may be.
+        await change(rec.id, (r) => { r.from = from; r.creating = box })
         try {
-          found = await p.create({
-            name: rec.name, size: rec.size, labels: { [LABEL]: deps.machineId, [RECORD_LABEL]: rec.id },
-            ...(rec.environment ? { environment: rec.environment } : {}),
-            ...(template ? { template: template.snapshot } : {}),
-            idleSeconds: deps.idleSeconds(), key: `${rec.id}-box-${rec.attempt}`,
-          })
+          found = await p.create(box)
         } catch (error) {
+          // Refused the first time it's asked, nothing was made. Not answered, that isn't known: asked again as it was.
+          if (!(error instanceof ProviderError) || error.unsettled) throw error
+          await change(rec.id, (r) => { delete r.creating; r.creates = (r.creates ?? 0) + 1 })
           // A template that's gone (deleted elsewhere) is forgotten, so a retry starts from the next best; only once
           // the provider says the snapshot itself is gone (a 404 can be the environment's).
-          if (template && error instanceof ProviderError && (error.status === 404 || error.reason === 'snapshot_not_complete')) {
+          if (template && (error.status === 404 || error.reason === 'snapshot_not_complete')) {
             if (!await p.snapshotGet(template.snapshot).catch(() => 'unknown')) {
               kept.templates = kept.templates.filter((x) => x.snapshot !== template.snapshot)
               await save()
@@ -405,7 +469,7 @@ export function createEngine(deps: Deps) {
         note = template ? `from the ${template.kind === 'base' ? 'base' : 'project'} template` : 'from the plain image'
       }
       const made = found
-      await change(rec.id, (r) => { r.boxId = made.id; r.target = made.sshTarget ?? r.target; r.home = made.home })
+      await change(rec.id, (r) => { if (r.creating) { delete r.creating; r.creates = (r.creates ?? 0) + 1 } r.boxId = made.id; r.target = made.sshTarget ?? r.target; r.home = made.home })
       const running = made.state === 'running' ? made : made.state === 'asleep' || made.state === 'failed' ? await p.start(made.id) : await p.running(made.id)
       await change(rec.id, (r) => { r.target = running.sshTarget ?? r.target; r.home = running.home })
       if (!running.sshTarget) throw new Error(`${p.name} gave the Box no ssh address`)
@@ -421,7 +485,7 @@ export function createEngine(deps: Deps) {
     },
     async superego(rec, signal) {
       const commit = rec.superegoWanted!
-      await push(deps.git, rec.superegoSource!, deps.host.gitUrl(box(rec), SUPEREGO_DIR), commit, 'main')
+      await push(deps.git, rec.superegoSource!, deps.host.gitUrl(box(rec), SUPEREGO_DIR), commit, 'refs/heads/main')
       const c = await long(rec, 'superego', scriptArgv('install-superego.sh'), { timeoutSeconds: 30 * 60, kind: 'superego', signal })
       if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand(c)
       await change(rec.id, (r) => { r.superego = commit })
@@ -433,11 +497,12 @@ export function createEngine(deps: Deps) {
     },
     async checkout(rec) {
       const p = rec.project!
-      const [{ commit, branch }, origin, who] = await Promise.all([headOf(deps.git, p.source), originOf(deps.git, p.source), identityOf(deps.git, p.source)])
-      const setupHash = await setupHashAt(deps.git, p.source, commit)
-      await exec(rec, scriptArgv('checkout.sh', dirOf(rec), branch, origin, who.name, who.email), { log: 'create' })
-      await push(deps.git, p.source, deps.host.gitUrl(box(rec), dirOf(rec)), commit, branch)
-      await change(rec.id, (r) => { r.checkout = commit; r.branch = branch; r.setupHash = setupHash })
+      const { commit, base, branch = base } = rec.given!
+      const [origin, who, setupHash] = await Promise.all([originOf(deps.git, p.source), identityOf(deps.git, p.source), setupHashAt(deps.git, p.source, commit)])
+      await exec(rec, scriptArgv('checkout.sh', dirOf(rec), origin, who.name, who.email), { log: 'create' })
+      await push(deps.git, p.source, deps.host.gitUrl(box(rec), dirOf(rec)), commit, 'refs/superego/from')
+      await exec(rec, scriptArgv('branch.sh', dirOf(rec), commit, branch, base), { log: 'create' })
+      await change(rec.id, (r) => { r.checkout = commit; r.branch = base; r.setupHash = setupHash })
       return `${branch} at ${commit.slice(0, 7)}`
     },
     async setup(rec, signal) {
@@ -447,35 +512,99 @@ export function createEngine(deps: Deps) {
     },
     async 'project-template'(rec, signal) {
       return builderSaves(rec, await saveTemplate(rec, {
-        kind: 'project', project: rec.project!.id, setupHash: rec.setupHash ?? null, superego: rec.superego ?? rec.superegoWanted!,
+        kind: 'project', project: rec.project!.id!, setupHash: rec.setupHash ?? null, superego: rec.superego ?? rec.superegoWanted!,
         ...(rec.checkout ? { checkout: rec.checkout } : {}), size: rec.size,
       }, signal))
     },
-    async daemon(rec, signal) {
-      await exec(rec, scriptArgv('activate.sh'), { log: 'create', timeoutSeconds: 60 })
-      let link = rec.link && deps.host.entry(rec.link) ? rec.link : undefined
-      // Taken up again after a failure, which disabled it: enabled again.
-      if (link && deps.host.entry(link)?.state === 'disabled') await deps.host.update(link, true)
-      if (!link) {
-        link = await deps.host.add(rec.target!, rec.name)
-        const made = link
-        await change(rec.id, (r) => { r.link = made; r.asleep = false })
-      }
-      await connected(link, signal)
+    async daemon(rec) {
+      // What it was given is what it has: setup may have moved it.
       if (rec.project) {
+        const { commit, base, branch = base } = rec.given!
+        await exec(rec, scriptArgv('branch.sh', dirOf(rec), commit, branch, base, 'check'), { log: 'create' })
+          .catch(() => { throw new Error(`the checkout is no longer on ${branch} at ${commit.slice(0, 7)}: .agents/setup moved it`) })
+      }
+      await exec(rec, scriptArgv('activate.sh'), { log: 'create', timeoutSeconds: 60 })
+      if (rec.project?.id) {
         const record = (await deps.host.records()).find((r) => r.id === rec.project!.id)
         if (!record) throw new Error(`${rec.project.name} isn't a project here any more`)
-        await deps.host.call(link, 'project.join', { project: record, path: `${rec.home}/${dirOf(rec)}` })
+        const params = (project: object) => Buffer.from(JSON.stringify({ project, path: `${rec.home}/${dirOf(rec)}` }))
+        const whole = params(record)
+        const { image: _, ...plain } = record as { id: string; image?: string }
+        await (await providerOf(rec.provider)).write(rec.boxId!, '.superego-cloud/join.json', whole.length > JOIN_BYTES ? params(plain) : whole)
+        await exec(rec, scriptArgv('join.sh'), { log: 'create' })
       }
-      await signedIn(find(rec.id)!)
     },
     async resume(rec) {
       await resume(rec)
     },
-    async discard(rec) {
-      const p = await provider()
-      if (rec.boxId) await p.remove(rec.boxId)
+    async add(rec) {
+      // The core's from here. Added before its id was written down (a stop between), it's found by what it's for.
+      const its = (e: MachineEntry) => e.owner === deps.extension && (rec.start ? e.thread === rec.start : !e.thread && e.label === rec.name && !byLink(e.id))
+      if (!entryOf(rec)) {
+        const add = (async () => {
+          // The core asks how it stands as it takes it, before it answers with its id: that waits for this.
+          await null
+          const link = deps.host.entries().find(its)?.id
+            ?? await deps.host.add({ target: rec.target!, label: rec.label ?? rec.name, kind: kindOf(rec), ...(rec.start ? { thread: rec.start } : {}) })
+          await change(rec.id, (r) => { r.link = link })
+        })()
+        adding.add(add)
+        try { await add } finally { adding.delete(add) }
+      }
     },
+    async discard(rec) {
+      const p = await providerOf(rec.provider)
+      await destroy(rec, p)
+    },
+  }
+
+  /** What a create asked for before came to: its Box, or null, that being gone again. A refusal now says nothing of then. */
+  async function asked(rec: Rec, p: Provider): Promise<Box | null> {
+    const made = await p.create(rec.creating!)
+    await change(rec.id, (r) => { delete r.creating; r.creates = (r.creates ?? 0) + 1; if (made.state !== 'deleting') r.boxId = made.id })
+    return made.state === 'deleting' ? null : made
+  }
+
+  /** Its Box as it is now, or null: there's no such Box, for certain. A key for another account can't see it, and says the same. */
+  async function stands(rec: Rec, p: Provider): Promise<Box | null> {
+    if (!rec.boxId) return null
+    const b = await p.get(rec.boxId)
+    if (b) return b
+    const account = await p.account()
+    if (rec.account !== account) throw new RpcError('other_account', `${p.name} doesn't show its Box to this API key: it's ${rec.account ? 'for another organization' : 'perhaps for another organization'}`)
+    return null
+  }
+
+  /** Every Box there is of it, found by its label too, deleted: resolves once it's certain there's none, and none to come. */
+  async function destroy(rec: Rec, p: Provider) {
+    if (rec.creating) {
+      await asked(rec, p).catch(async (error) => {
+        // Refused, it may be there all the same: only an answer settles it, but one that's listed is it.
+        const [there] = await p.list({ [RECORD_LABEL]: rec.id })
+        if (!there) throw new Error(`it isn't known yet whether ${p.name} made a Box for it: ${plain(error)}`)
+        await change(rec.id, (r) => { delete r.creating; r.boxId = there.id })
+      })
+    }
+    const boxes = new Map((await p.list({ [RECORD_LABEL]: rec.id })).map((b) => [b.id, b]))
+    const known = await stands(rec, p)
+    if (known) boxes.set(known.id, known)
+    for (const b of boxes.values()) {
+      await p.remove(b.id).catch(async (error) => {
+        // Not to be left running while it can't be deleted.
+        if ((await p.get(b.id).catch(() => null))?.state === 'running') await p.pause(b.id).catch((e) => console.error(`cloud-machines: stopping ${b.name}: ${message(e)}`))
+        throw error
+      })
+    }
+    const left = await p.list({ [RECORD_LABEL]: rec.id })
+    if (left.length) throw new Error(`${p.name} still lists ${left.map((b) => b.name).join(', ')}`)
+  }
+
+  /** Its record, and all that's kept of it here, gone. */
+  async function drop(id: string) {
+    unwatch(id)
+    kept.machines = kept.machines.filter((m) => m.id !== id)
+    await deps.logs.drop(id)
+    await save()
   }
 
   const box = (rec: Rec) => ({ target: rec.target!, home: rec.home! })
@@ -505,23 +634,20 @@ export function createEngine(deps: Deps) {
     })
   }
 
-  async function connected(link: string, signal: AbortSignal) {
-    const deadline = Date.now() + t.connectMs
-    for (;;) {
-      const entry = deps.host.entry(link)
-      if (entry?.state === 'connected') return entry
-      if (Date.now() > deadline) throw new Error(`Superego there didn't answer in ${Math.round(t.connectMs / 1000)}s${entry?.error ? `: ${entry.error}` : ''}`)
-      await sleep(t.pollMs, undefined, { signal })
-    }
+  /** One at a time: two machines made at once would each save the base, and count the same room. */
+  async function saveTemplate(rec: Rec, next: Omit<Template, 'snapshot' | 'createdAt' | 'provider'>, signal: AbortSignal): Promise<string> {
+    return exclusive('templates', async () => {
+      const current = rec.purpose === 'machine' && next.kind === 'base' && kept.templates.some((x) => x.kind === 'base' && x.provider === rec.provider && x.superego === next.superego && sizeFits(x.size, rec.size))
+      return current ? 'current' : saveOne(rec, { ...next, provider: rec.provider }, signal)
+    })
   }
-
-  async function saveTemplate(rec: Rec, next: Omit<Template, 'snapshot' | 'createdAt'>, signal: AbortSignal): Promise<string> {
-    const p = await provider()
+  async function saveOne(rec: Rec, next: Omit<Template, 'snapshot' | 'createdAt'>, signal: AbortSignal): Promise<string> {
+    const p = await providerOf(rec.provider)
     const label = next.kind === 'base' ? 'Base template' : 'Project template'
     try {
       await exec(rec, scriptArgv('clean.sh'), { log: 'create' })
-      const room = await makeRoom(p, kept.templates, next)
-      kept.templates = room.templates
+      const room = await makeRoom(p, kept.templates.filter((x) => x.provider === rec.provider), next)
+      kept.templates = [...kept.templates.filter((x) => x.provider !== rec.provider), ...room.templates]
       await save()
       if (!room.room) {
         await change(rec.id, (r) => { r.warnings[`template-${next.kind}`] = `${label} not saved: ${room.why}` })
@@ -534,7 +660,7 @@ export function createEngine(deps: Deps) {
       await save()
       await waitSnapshot(p, snap.id, signal)
       // It replaces its family's older ones.
-      for (const old of kept.templates.filter((x) => x.snapshot !== snap.id && sameFamily(x, next))) {
+      for (const old of kept.templates.filter((x) => x.snapshot !== snap.id && x.provider === rec.provider && sameFamily(x, next))) {
         await p.snapshotRemove(old.snapshot).catch((error) => console.error(`cloud-machines: deleting an old template: ${message(error)}`))
         kept.templates = kept.templates.filter((x) => x.snapshot !== old.snapshot)
       }
@@ -588,18 +714,21 @@ export function createEngine(deps: Deps) {
     })
   }
 
-  async function pipeline(id: string) {
+  /** Its steps, from the one it's at. Resolves as they're done, or one failed (`phase`), or `job` was given up. */
+  async function pipeline(id: string, job?: JobHandle) {
     const controller = new AbortController()
     controllers.set(id, controller)
-    const signal = AbortSignal.any([controller.signal, deps.signal])
+    if (job) jobs.set(id, job)
+    const signal = AbortSignal.any([controller.signal, deps.signal, ...(job ? [job.signal] : [])])
     try {
-      // Taken up again (a retry, a restart): its Box was paused after a failure, or slept meanwhile.
+      // Taken up again (a retry, a restart): its Box was paused after a failure, slept meanwhile, or is gone.
       const resumed = find(id)
-      if (resumed?.boxId && resumed.next > 0 && resumed.phase === 'creating' && STEPS[resumed.next] !== 'discard') {
+      if (resumed?.boxId && resumed.next > 0 && resumed.phase === 'creating' && STEPS[resumed.next] !== 'discard' && !resumed.link) {
         try {
-          const p = await provider()
-          const b = await p.get(resumed.boxId)
-          if (b && b.state !== 'running') await p.start(resumed.boxId)
+          const p = await providerOf(resumed.provider)
+          const b = await stands(resumed, p)
+          if (!b) await change(id, (r) => { r.next = 0; r.attempt++; r.steps = []; r.commands = {}; delete r.boxId; delete r.from; delete r.setup })
+          else if (b.state !== 'running') await p.start(b.id)
         } catch (error) {
           await fail(id, STEPS[resumed.next]!, error)
           return
@@ -610,12 +739,7 @@ export function createEngine(deps: Deps) {
         if (!rec || rec.phase !== 'creating' || signal.aborted) return
         const step = STEPS[rec.next]
         if (!step) {
-          if (rec.purpose === 'template') {
-            kept.machines = kept.machines.filter((m) => m.id !== id)
-            await deps.logs.drop(id)
-            await save()
-            return
-          }
+          if (rec.purpose === 'template') return drop(id)
           rec.phase = 'ready'
           rec.lastBusyAt = Date.now()
           delete rec.error
@@ -630,6 +754,7 @@ export function createEngine(deps: Deps) {
         }
         await change(id, (r) => { r.steps = [...r.steps.filter((s) => s.step !== step), { step, state: 'running', at: Date.now() }] })
         await log(rec, 'create', `==> ${STEP_WORDS[step]}`)
+        job?.step(STEP_WORDS[step])
         try {
           const note = await steps[step](rec, signal)
           await change(id, (r) => {
@@ -644,17 +769,7 @@ export function createEngine(deps: Deps) {
       }
     } finally {
       if (controllers.get(id) === controller) controllers.delete(id)
-    }
-  }
-
-  /** Its machine disabled (so Superego's reconnect leaves the Box asleep), a failure to do so said on it. */
-  async function quiet(rec: Rec) {
-    if (!rec.link || deps.host.entry(rec.link)?.state === 'disabled') return
-    try {
-      await deps.host.update(rec.link, false)
-    } catch (error) {
-      console.error(`cloud-machines: disabling ${rec.name}: ${message(error)}`)
-      await change(rec.id, (r) => { r.warnings.billing = `Couldn't disable it in Superego, which may keep waking its Box: ${message(error)}` })
+      if (jobs.get(id) === job) jobs.delete(id)
     }
   }
 
@@ -664,11 +779,10 @@ export function createEngine(deps: Deps) {
     console.error(`cloud-machines: ${STEP_WORDS[step].toLowerCase()} failed: ${why}`)
     const rec = find(id)
     if (rec) await log(rec, 'create', `!! ${STEP_WORDS[step]} failed: ${why}`)
-    // Added already: disabled before the Box is paused, or Superego's reconnect would start it again.
-    if (rec?.link) await quiet(rec)
-    if (rec?.boxId) {
+    // Added already, it's the core's to stop.
+    if (rec?.boxId && !rec.link) {
       try {
-        const p = await provider()
+        const p = await providerOf(rec.provider)
         const b = await p.get(rec.boxId)
         if (b?.state === 'running') await p.pause(rec.boxId)
       } catch (pauseError) {
@@ -714,12 +828,14 @@ export function createEngine(deps: Deps) {
       }
       const listed = new Set(threads.map((x) => x.id))
       for (const lane of Object.keys(r.lanes)) if (!listed.has(lane)) delete r.lanes[lane]
-      // Enabled again by hand (Settings → Manage machines…): awake, as far as this goes.
-      if (r.asleep && !r.waking && r.link && deps.host.entry(r.link)?.state !== 'disabled') { r.asleep = false; r.lastBusyAt = now }
     })
+    // Asleep, these are the copies here: nothing there to keep awake, or to ask.
+    if (stateOf(id) !== 'connected') { modelled.delete(id); return }
+    if (!modelled.has(id)) { modelled.add(id); await signedIn(find(id)!) }
     if (threads.some((x) => x.status.state === 'working')) await keepAwake(id)
     await checkLanes(id)
   }
+  const stateOf = (id: string) => { const rec = find(id); return rec && entryOf(rec)?.state }
 
   /** Whether each finished lane's branch is landed yet, as Worktrees there says; said on the row while one isn't. */
   async function checkLanes(id: string, only?: (lane: Lane) => boolean) {
@@ -755,7 +871,7 @@ export function createEngine(deps: Deps) {
     const landing = Object.values(rec.lanes).find((l) => l.unlanded && now - l.seenAt < t.landingMs)
     if (landing) return `a lane's branch there (${landing.branch ?? landing.title ?? 'a lane'}) waits to be landed`
     if (rec.commands['keep-awake']) return 'its agents were working a moment ago'
-    if (rec.waking || rec.setup?.state === 'running') return 'it is busy'
+    if (rec.setup?.state === 'running') return 'its setup is running'
     return undefined
   }
 
@@ -764,7 +880,7 @@ export function createEngine(deps: Deps) {
     if (!rec?.boxId || rec.phase !== 'ready' || rec.commands['keep-awake'] || starting.has(id)) return
     starting.add(id)
     try {
-      const p = await provider()
+      const p = await providerOf(rec.provider)
       const c = await p.run(rec.boxId, scriptArgv('keep-awake.sh', String(t.quietSeconds), String(t.keepAwakeEvery)), {
         timeoutSeconds: t.keepAwakeSeconds, key: `${id}-keep-awake-${rec.keptAwake ?? 0}`,
       })
@@ -787,89 +903,56 @@ export function createEngine(deps: Deps) {
     return { at: Date.now(), branches: parsed.branches ?? [], dirty: (parsed.dirty ?? []).map((d) => d.replace(`${rec.home}/`, '~/')), sessions: parsed.sessions ?? 0 }
   }
 
+  /**
+   * Have the core put it to sleep, unless something this extension knows of holds it up (the core sees to threads that
+   * work there itself). What isn't landed there is read first: it can't be asked once it sleeps.
+   */
   async function sleepNow(id: string, by: 'idle' | 'user') {
-    return exclusive(id, async () => {
-      const rec = must(id)
-      if (rec.phase !== 'ready' || !rec.link) throw new RpcError('not_ready', `${rec.name} isn't ready`)
-      if (rec.asleep) return
-      const why = holding(rec)
-      if (why) {
-        if (by === 'user') throw new RpcError('busy', `Not now: ${why}`)
-        return
-      }
-      const p = await provider()
-      const b = await p.get(rec.boxId!)
-      let sessions = 0
-      const sleeping = Date.now()
-      if (b?.state === 'running') {
-        const work = await workOf(rec).catch((error) => { console.error(`cloud-machines: reading ${rec.name}'s work: ${message(error)}`); return undefined })
-        if (work) await change(id, (r) => { r.work = work })
-        sessions = work?.sessions ?? 0
-      }
-      // Someone in a terminal there over ssh (pausing drops their connection). Superego's own link has no terminal.
-      if (sessions) {
-        if (by === 'user') throw new RpcError('busy', 'Not now: someone is logged in there over ssh')
-        // Said on its row: a terminal left open would keep it awake, and billing, with nothing to show for it.
-        await change(id, (r) => { r.warnings.session = 'Kept awake: someone is logged in there over ssh' })
-        return
-      }
-      if (rec.warnings.session) await change(id, (r) => { delete r.warnings.session })
-      // Looked at again last thing: a thread may have started meanwhile, and snoozed threads (which run on, out of the
-      // list the watch follows) are asked for apart.
-      const snoozed = await deps.host.call(rec.link, 'thread.list', { snoozed: true }).catch(() => []) as ThreadInfo[] | null
-      const still = (Array.isArray(snoozed) ? snoozed : []).some((x) => x.status.state === 'working') ? 'a snoozed thread there is working' : holding(find(id)!)
-      if (still) {
-        if (by === 'user') throw new RpcError('busy', `Not now: ${still}`)
-        return
-      }
-      await deps.host.update(rec.link, false)
-      if (b?.state === 'running') await p.pause(rec.boxId!)
-      await change(id, (r) => { r.asleep = true; r.sleptAt = sleeping; delete r.warnings.sleep })
-    })
-  }
-
-  async function wakeNow(id: string) {
-    return exclusive(id, async () => {
-      const rec = must(id)
-      if (rec.phase !== 'ready' || !rec.link || !rec.boxId) throw new RpcError('not_ready', `${rec.name} isn't ready`)
-      await change(id, (r) => { r.waking = true })
-      try {
-        const p = await provider()
-        const b = await p.get(rec.boxId)
-        if (!b) throw new RpcError('gone', `${rec.name}'s Box is gone`)
-        if (b.state !== 'running') await p.start(rec.boxId)
-        await deps.host.update(rec.link, true)
-        await change(id, (r) => { r.asleep = false; r.lastBusyAt = Date.now() })
-        await connected(rec.link, deps.signal)
-        await resume(find(id)!)
-        await signedIn(find(id)!)
-        await change(id, (r) => { delete r.warnings.wake })
-      } catch (error) {
-        // Not up after all: disabled and paused again, so it isn't left starting and being woken.
-        const why = plain(error)
-        console.error(`cloud-machines: waking ${rec.name}: ${why}`)
-        await quiet(rec)
-        try {
-          const p = await provider()
-          if ((await p.get(rec.boxId))?.state === 'running') await p.pause(rec.boxId)
-        } catch (pauseError) {
-          console.error(`cloud-machines: pausing ${rec.name} after a failed wake: ${message(pauseError)}`)
-        }
-        await change(id, (r) => { r.asleep = true; r.warnings.wake = `Waking failed: ${why}` })
-        throw new RpcError('wake_failed', `Waking failed: ${why}`)
-      } finally {
-        await change(id, (r) => { delete r.waking; r.lastBusyAt = Date.now() })
-      }
-    })
+    const not = (why: string) => { if (by === 'user') throw new RpcError('busy', `Not now: ${why}`) }
+    const rec = must(id)
+    const state = stateOf(id)
+    if (rec.phase !== 'ready' || !rec.link || !isOwned(rec)) throw new RpcError('not_ready', `${nameOf(rec)} isn't ready`)
+    if (state === 'asleep') return
+    if (state !== 'connected') return not(state === 'waking' ? 'it is waking' : 'it isn’t connected')
+    const why = holding(rec)
+    if (why) return not(why)
+    const since = Date.now()
+    const work = await workOf(rec).catch((error) => { console.error(`cloud-machines: reading ${rec.name}'s work: ${message(error)}`); return undefined })
+    if (work) await change(id, (r) => { r.work = work; r.readSince = since })
+    // Someone in a terminal there over ssh (pausing drops their connection). Superego's own link has no terminal.
+    if (work?.sessions) {
+      // Said on its row: a terminal left open would keep it awake, and billing, with nothing to show for it.
+      if (by === 'idle') await change(id, (r) => { r.warnings.session = 'Kept awake: someone is logged in there over ssh' })
+      return not('someone is logged in there over ssh')
+    }
+    if (rec.warnings.session) await change(id, (r) => { delete r.warnings.session })
+    try {
+      await deps.host.sleep(rec.link)
+    } catch (error) {
+      if (!(error instanceof RpcError) || error.kind !== 'busy') throw error
+      // Asked again once it has been idle as long again.
+      await change(id, (r) => { r.lastBusyAt = Date.now(); delete r.readSince })
+      return not(error.message)
+    }
+    await change(id, (r) => { delete r.warnings.sleep })
   }
 
   async function tick() {
     const now = Date.now()
     const span = Math.min(now - lastTick, t.tickMs * 2)
     lastTick = now
-    if (!kept.machines.length) return
+    if (deps.host.lacking()) return
+    if (!owning) await own()
+    // With no machine there's only what may have been left behind: looked for now and then.
+    if (!kept.machines.length && !kept.left?.length && now - lookedAt < t.leftMs) return
+    lookedAt = now
+    for (const id of Object.keys(PROVIDER_NAMES)) await lookAt(id, span)
+  }
+
+  async function lookAt(id: string, span: number) {
+    const now = Date.now()
     let p: Provider
-    try { p = await provider() } catch { return }
+    try { p = await providerOf(id) } catch { return }
     let boxes: Map<string, Box>
     try {
       boxes = new Map((await p.list({})).map((b) => [b.id, b]))
@@ -881,24 +964,33 @@ export function createEngine(deps: Deps) {
       publish()
       return
     }
-    for (const rec of [...kept.machines]) {
+    await leftBehind(p, [...boxes.values()])
+    // Listed by this key: whose they are, for a machine made before that was written down.
+    const account = await p.account().catch(() => undefined)
+    for (const rec of kept.machines.filter((m) => m.provider === id)) {
       if (!rec.boxId || rec.phase === 'deleting') continue
       const b = boxes.get(rec.boxId)
       if (!b) {
-        if (rec.phase === 'ready' && !rec.warnings.gone) {
-          const there = await p.get(rec.boxId).catch(() => undefined)
-          const words = there
-            ? `${rec.name}'s Box no longer carries cloud-machines' label: left alone`
-            : `${rec.name}'s Box is gone (deleted at ${p.name}): Delete removes it here`
-          await change(rec.id, (r) => { r.warnings.gone = words })
-          deps.problem(words)
-        }
+        if (rec.phase !== 'ready') continue
+        const there = await stands(rec, p).catch(() => undefined)
+        if (there === undefined) continue
+        // Gone: the core finds out as it asks how it stands, and takes it off its list; then it's forgotten here too.
+        if (!there && !entryOf(rec)) { await drop(rec.id); continue }
+        const words = there
+          ? `${nameOf(rec)}'s Box no longer carries cloud-machines' label: left alone`
+          : `${nameOf(rec)}'s Box is gone (deleted at ${p.name})`
+        if (rec.warnings.gone === words) continue
+        await change(rec.id, (r) => { r.warnings.gone = words })
+        deps.problem(words)
         continue
       }
       await change(rec.id, (r) => {
+        // It stopped by itself: what it had then wasn't read.
+        if (b.state === 'asleep' && stateOf(rec.id) === 'asleep') r.sleptAt ??= now
         if (b.state === 'running') r.cost.seconds += span / 1000
         r.expiresAt = b.expiresAt
         r.boxState = b.state
+        r.account ??= account
         delete r.warnings.gone
         if (b.state === 'failed') r.warnings.boxfailed = `The Box failed${b.failure ? `: ${b.failure}` : ''}`
         else delete r.warnings.boxfailed
@@ -910,7 +1002,7 @@ export function createEngine(deps: Deps) {
         const c = await p.command(rec.boxId, ka).catch(() => null)
         if (!c || ended(c.state)) {
           await change(rec.id, (r) => { delete r.commands['keep-awake']; r.keptAwake = (r.keptAwake ?? 0) + 1 })
-          if (seen.get(rec.id)?.threads?.some((x) => x.status.state === 'working')) await keepAwake(rec.id)
+          if (stateOf(rec.id) === 'connected' && seen.get(rec.id)?.threads?.some((x) => x.status.state === 'working')) await keepAwake(rec.id)
         }
       }
       if (rec.resumeCheckAt && now >= rec.resumeCheckAt && b.state === 'running') {
@@ -923,20 +1015,8 @@ export function createEngine(deps: Deps) {
         await checkLanes(rec.id, (l) => Boolean(l.unlanded))
       }
       await warnExpiry(rec)
-      if (rec.asleep || rec.waking) continue
+      if (!isOwned(rec) || stateOf(rec.id) !== 'connected') continue
       const last = seen.get(rec.id)
-      if (b.state === 'asleep' && last?.threads && !holding(rec) && !last.threads.some(busy)) {
-        // It slept by itself (its idle timer): disabled, so the reconnect doesn't wake it again.
-        await exclusive(rec.id, async () => {
-          if (holding(find(rec.id)!)) return
-          await deps.host.update(rec.link!, false)
-          await change(rec.id, (r) => { r.asleep = true; r.sleptAt = Date.now() })
-        }).catch(async (error) => {
-          console.error(`cloud-machines: disabling ${rec.name}: ${message(error)}`)
-          await change(rec.id, (r) => { r.warnings.sleep = `Couldn't let it sleep: ${message(error)}` })
-        })
-        continue
-      }
       if (b.state === 'running' && last?.reachable && last.threads && now - rec.lastBusyAt >= (t.idleMs ?? deps.idleSeconds() * 1000)) {
         await sleepNow(rec.id, 'idle').catch(async (error) => {
           console.error(`cloud-machines: letting ${rec.name} sleep: ${message(error)}`)
@@ -944,6 +1024,29 @@ export function createEngine(deps: Deps) {
         })
       }
     }
+  }
+
+  /** Boxes with this extension's label that nothing here knows: stopped, so they cost nothing, and shown to be deleted. */
+  async function leftBehind(p: Provider, boxes: Box[]) {
+    const left = (kept.left ?? []).filter((x) => x.provider !== p.id)
+    for (const b of boxes) {
+      if (b.state === 'deleting' || kept.machines.some((m) => m.boxId === b.id || m.id === b.labels[RECORD_LABEL])) continue
+      left.push({ provider: p.id, box: b.id, name: b.name })
+      if (b.state !== 'running') continue
+      console.error(`cloud-machines: ${b.name} is a Box nothing here has a record of: stopping it`)
+      await p.pause(b.id).catch((error) => console.error(`cloud-machines: stopping ${b.name}: ${message(error)}`))
+    }
+    if (JSON.stringify(left) === JSON.stringify(kept.left ?? [])) return
+    kept.left = left
+    await save()
+  }
+
+  async function removeLeft(boxId: string) {
+    const left = kept.left?.find((x) => x.box === boxId)
+    if (!left) throw new RpcError('not_found', 'No such Box left behind')
+    await (await providerOf(left.provider)).remove(boxId)
+    kept.left = kept.left?.filter((x) => x.box !== boxId)
+    await save()
   }
 
   /** Whether what's unlanded there was read since it last slept (else it's as unknown as it gets). */
@@ -972,132 +1075,307 @@ export function createEngine(deps: Deps) {
     }
   }
 
+  // ---------------------------------------------------------------- what the core asks
+
+  /** The record of a machine the core names: being added, it isn't written down yet. */
+  async function named(link: string) {
+    if (!byLink(link)) await Promise.allSettled(adding)
+    const rec = byLink(link)
+    if (!rec) throw new RpcError('not_found', `cloud-machines has no record of machine ${link}`)
+    return rec
+  }
+  /** `work`, given up on as `signal` says: what became of it is found by looking. */
+  async function until<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+    if (!signal) return work
+    signal.throwIfAborted()
+    let off = () => {}
+    const aborted = new Promise<never>((_, reject) => {
+      const stop = () => reject(signal.reason)
+      signal.addEventListener('abort', stop, { once: true })
+      off = () => signal.removeEventListener('abort', stop)
+    })
+    work.catch(() => {})
+    try { return await Promise.race([work, aborted]) } finally { off() }
+  }
+  type Limit = { signal?: AbortSignal }
+
+  const owner = {
+    async look(link: string, { signal }: Limit = {}): Promise<MachineStands> {
+      const rec = await until(signal, named(link))
+      const p = await providerOf(rec.provider)
+      const b = await until(signal, stands(rec, p))
+      if (!b) return 'gone'
+      if (b.state === 'running') return 'running'
+      // One that failed is off as well: starting it is what there is to try.
+      if (b.state === 'asleep' || b.state === 'pausing' || b.state === 'failed') return 'stopped'
+      throw new Error(`${p.name} says it's ${b.state}`)
+    },
+    async start(link: string, { signal }: Limit = {}) {
+      const rec = await named(link)
+      const p = await providerOf(rec.provider)
+      const b = await until(signal, stands(rec, p))
+      if (!b) throw new RpcError('gone', `The VM is gone (deleted at ${p.name})`)
+      if (b.state !== 'running') await until(signal, p.start(b.id).catch((error) => { throw new Error(plain(error)) }))
+      await change(rec.id, (r) => { r.lastBusyAt = Date.now(); r.boxState = 'running' })
+    },
+    async stop(link: string, { signal }: Limit = {}) {
+      const rec = await named(link)
+      const p = await providerOf(rec.provider)
+      const at = Date.now()
+      const b = await until(signal, stands(rec, p))
+      if (b && b.state !== 'asleep') await until(signal, p.pause(b.id))
+      // What was read of its work as it was put to sleep is what it sleeps with; so it still is after a start and stop
+      // in which nothing ran (`machines.refresh`).
+      await change(rec.id, (r) => { r.sleptAt = r.readSince ?? r.sleptAt ?? at; delete r.readSince; r.boxState = 'asleep' })
+    },
+    async started(link: string) {
+      const rec = await named(link)
+      await change(rec.id, (r) => { delete r.sleptAt })
+      await resume(rec)
+      await signedIn(find(rec.id)!)
+      const failed = find(rec.id)?.warnings.resume
+      if (failed) throw new Error(failed)
+    },
+    async delete(link: string, { signal }: Limit = {}) {
+      const rec = byLink(link)
+      // Done already: its record goes last.
+      if (!rec) return
+      await until(signal, (async () => { await destroy(rec, await providerOf(rec.provider)); await drop(rec.id) })())
+    },
+    async archive() { throw new RpcError('not_built', 'Bringing home what a VM has: cloud-machines can’t yet') },
+    async print() { throw new RpcError('not_built', 'Saying what a VM has: cloud-machines can’t yet') },
+  } satisfies MachineOwner
+
+  /**
+   * Say how these machines are run, once; with those added before there was a way to say so, each checked first: its
+   * line is the one written down, and its Box carries this extension's label and its record's. While that can't be
+   * checked (Cubicle doesn't answer, there's no key), nothing is said, and it's tried again: it can be said only once.
+   */
+  async function own() {
+    if (owning) return
+    const claim: { id: string; target: string; kind: MachineKind }[] = []
+    try {
+      for (const rec of kept.machines) {
+        const entry = entryOf(rec)
+        if (!entry || entry.owner || !rec.target) continue
+        const p = await providerOf(rec.provider)
+        const b = rec.boxId ? await p.get(rec.boxId) : null
+        if (b?.labels[LABEL] === deps.machineId && b.labels[RECORD_LABEL] === rec.id) claim.push({ id: entry.id, target: rec.target, kind: kindOf(rec) })
+        else {
+          const why = `${nameOf(rec)} isn't taken over: ${b ? 'its Box doesn’t carry its label' : `${p.name} has no such Box`}`
+          console.error(`cloud-machines: ${why}`)
+          await change(rec.id, (r) => { r.warnings.claim = why })
+        }
+      }
+    } catch (error) {
+      const why = `The machines you have aren't taken over yet: ${plain(error)}`
+      if (notOwning !== why) { notOwning = why; console.error(`cloud-machines: ${why}`); publish() }
+      return
+    }
+    owning = true
+    deps.host.own(owner, claim)
+    for (const rec of kept.machines) if (rec.phase === 'ready') watch(rec)
+    publish()
+  }
+
+  /** What a start gets ready, by its id: made, or taken up from where it was (a restart, Try again). */
+  async function prepare(providerId: string, start: PlaceStart, choice: Omit<NewMachine, 'provider' | 'name'>, job: JobHandle): Promise<{ machine: string; cwd: string }> {
+    const lacking = deps.host.lacking() ?? (owning ? undefined : notOwning)
+    if (lacking) throw new Error(lacking)
+    const id = idOf(start.id)
+    return exclusive(id, async () => {
+      if (!find(id)) {
+        if (!start.from) throw new Error(`${start.cwd} isn't a git repository with a commit`)
+        const source = await deps.git.run(start.cwd, ['rev-parse', '--show-toplevel'])
+        const sub = await deps.git.run(start.cwd, ['rev-parse', '--show-prefix'])
+        const project = start.project ? await deps.project(start.project) : undefined
+        const name = project?.name ?? source.split('/').pop()!
+        await record({
+          id, start: start.id, label: start.title, provider: providerId, name: `${slugOf(start.title)}-${random()}`, purpose: 'machine', size: choice.size,
+          ...(choice.environment ? { environment: choice.environment } : {}), saveTemplate: Boolean(choice.saveTemplate),
+          project: { ...(project ? { id: project.id } : {}), name, slug: slugOf(name), source },
+          given: { commit: start.from.commit, base: start.from.branch ?? start.branch ?? 'main', ...(start.branch ? { branch: start.branch } : {}), ...(sub ? { sub: sub.replace(/\/$/, '') } : {}) },
+        })
+      } else if (find(id)!.phase === 'failed') await again(id)
+      // Ready before, and off the core's list since: its Box went (made again), or it's to be added again.
+      else if (find(id)!.phase === 'ready' && !entryOf(find(id)!)) {
+        unwatch(id)
+        await change(id, (r) => { r.phase = 'creating'; r.next = STEPS.indexOf('add'); delete r.link })
+      }
+      if (find(id)!.phase === 'creating') await pipeline(id, job)
+      job.signal.throwIfAborted()
+      deps.signal.throwIfAborted()
+      const rec = find(id)!
+      if (rec.phase !== 'ready') throw new Error(rec.error ?? 'It was stopped')
+      return { machine: rec.link!, cwd: [rec.home, dirOf(rec), rec.given?.sub].filter(Boolean).join('/') }
+    })
+  }
+
+  /** A start given up: whatever was made for it, gone for certain. Its record stays until then, to be asked about again. */
+  async function discard(providerId: string, start: string) {
+    const id = idOf(start)
+    controllers.get(id)?.abort()
+    await exclusive(id, async () => {
+      const rec = find(id)
+      if (!rec) {
+        // None was ever written down, and nothing is made before one is: but what carries its label is its.
+        const p = await providerOf(providerId).catch(() => undefined)
+        for (const b of await p?.list({ [RECORD_LABEL]: id }) ?? []) await p!.remove(b.id)
+        return
+      }
+      await erase(rec)
+    })
+  }
+
+  /** Deleted for good, its record last; what's in the way is said on its row. */
+  async function erase(rec: Rec) {
+    await change(rec.id, (r) => { r.phase = 'deleting'; delete r.error })
+    try {
+      await destroy(rec, await providerOf(rec.provider))
+      await drop(rec.id)
+    } catch (error) {
+      await change(rec.id, (r) => { r.error = `Not deleted yet: ${plain(error)}` })
+      throw error
+    }
+  }
+
   // ---------------------------------------------------------------- what the window sees
+
+  /** What the user calls it: as the core has it once it's added (its thread's title, a kept one's name). */
+  const nameOf = (rec: Rec) => entryOf(rec)?.label ?? rec.label ?? rec.name
 
   function shownOf(rec: Rec): Shown {
     if (rec.purpose === 'template') return rec.phase === 'failed' ? 'failed' : 'template'
     if (rec.phase === 'deleting') return 'deleting'
     if (rec.phase === 'failed') return 'failed'
     if (rec.phase === 'creating') return STEPS[rec.next] === 'setup' ? 'setting up' : 'creating'
-    if (rec.waking) return 'waking'
+    const entry = entryOf(rec)
+    if (entry?.state === 'waking') return 'waking'
     // As the provider last said, where that's something other than awake or asleep.
     if (rec.boxState === 'failed') return 'failed'
     if (rec.boxState === 'deleting') return 'deleting'
     if (rec.boxState === 'unknown') return 'unknown'
     if (rec.setup?.state === 'running') return 'setting up'
-    if (rec.asleep) return 'asleep'
+    if (entry?.state === 'asleep') return 'asleep'
     if (rec.setup?.state === 'failed') return 'setup failed'
     return 'awake'
   }
 
   function overview(): Omit<Overview, 'configured'> {
+    const said = deps.host.lacking() ?? (!owning && kept.machines.some((m) => m.link) ? notOwning : problem)
     const rate = (size: string) => deps.sizes.find((s) => s.id === size)?.dollarsPerHour ?? 0
     const machines: MachineView[] = kept.machines.map((rec) => ({
-      id: rec.id, name: rec.name, shown: shownOf(rec), size: rec.size,
-      ...(rec.project ? { project: { id: rec.project.id, name: rec.project.name } } : {}),
+      id: rec.id, name: nameOf(rec), shown: shownOf(rec), size: rec.size,
+      ...(rec.project ? { project: { ...(rec.project.id ? { id: rec.project.id } : {}), name: rec.project.name } } : {}),
       ...(rec.environment ? { environment: rec.environment } : {}),
       ...(rec.link ? { link: rec.link } : {}),
       steps: STEPS.flatMap((step) => rec.steps.filter((s) => s.step === step)),
       ...(rec.error ? { error: rec.error } : {}),
-      warnings: Object.values(rec.warnings),
+      warnings: [...Object.values(rec.warnings), ...(entryOf(rec)?.sleep?.problem ? [entryOf(rec)!.sleep!.problem!] : [])],
+      provider: rec.provider, ...(isOwned(rec) ? { owned: true } : {}),
+      ...(entryOf(rec) ? (entryOf(rec)!.thread ? { thread: entryOf(rec)!.thread } : {}) : rec.start ? { thread: rec.start } : {}),
       cost: rec.cost.seconds / 3600 * rate(rec.size),
       ...(rec.setup ? { setup: { state: rec.setup.state, at: rec.setup.at, ...(rec.setup.code !== undefined ? { code: rec.setup.code } : {}) } } : {}),
       ...(rec.work ? { work: rec.work } : {}),
       ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
       ...(rec.purpose === 'template' ? { template: true } : {}),
       // What Retry does: the step that failed again, or (a machine whose Box failed or couldn't start) a wake.
-      ...(rec.phase === 'failed' ? { retry: 'create' as const } : rec.phase === 'ready' && (rec.boxState === 'failed' || rec.warnings.wake) ? { retry: 'wake' as const } : {}),
+      ...(rec.phase === 'failed' && !rec.start ? { retry: 'create' as const } : rec.phase === 'ready' && rec.boxState === 'failed' ? { retry: 'wake' as const } : {}),
       workFresh: workFresh(rec),
     }))
     return {
       machines,
       templates: kept.templates.map((x) => ({
-        snapshot: x.snapshot, kind: x.kind, size: x.size, createdAt: x.createdAt, state: 'complete',
+        snapshot: x.snapshot, provider: x.provider, kind: x.kind, size: x.size, createdAt: x.createdAt, state: 'complete',
         ...(x.project ? { project: x.project } : {}),
       })),
-      ...(problem ? { problem } : {}),
+      ...(kept.left?.length ? { left: kept.left } : {}),
+      ...(said ? { problem: said } : {}),
     }
   }
 
   // ---------------------------------------------------------------- the user's actions
 
   async function create(input: NewMachine & { purpose?: Rec['purpose'] }) {
+    const lacking = deps.host.lacking() ?? (owning ? undefined : notOwning)
+    if (lacking) throw new RpcError('not_ready', lacking)
     if (input.name !== undefined && !NAME.test(input.name)) throw new RpcError('invalid_params', 'A name is lowercase letters, digits and dashes')
-    const sizes = deps.sizes.map((s) => s.id)
-    if (!sizes.includes(input.size)) throw new RpcError('invalid_params', `No size ${input.size}: ${sizes.join(', ')}`)
-    await deps.provider()
+    const provider = input.provider ?? 'cubicle'
+    await deps.provider(provider)
     let project: Rec['project']
+    let given: Rec['given']
     if (input.project) {
       const p = await deps.project(input.project)
       if (!p) throw new RpcError('not_found', `No project ${input.project}`)
       const source = p.paths[0]
       if (!source) throw new RpcError('no_checkout', `${p.name} has no folder on this machine`)
-      await deps.git.run(source, ['rev-parse', 'HEAD']).catch(() => { throw new RpcError('no_checkout', `${p.name} isn't a git checkout with a commit here (${source})`) })
+      const head = await headOf(deps.git, source).catch(() => { throw new RpcError('no_checkout', `${p.name} isn't a git checkout with a commit here (${source})`) })
       project = { id: p.id, name: p.name, slug: slugOf(p.name), source }
+      given = { commit: head.commit, base: head.branch ?? 'main' }
     }
-    const source = await deps.superegoSource()
-    const id = `cm-${Date.now().toString(36)}${random()}`
     const purpose = input.purpose ?? 'machine'
     const name = input.name ?? (purpose === 'template' ? `sgcm-template-${random()}` : `${project?.slug ?? 'superego'}-${random()}`)
-    const rec: Rec = {
-      id, name, size: input.size, purpose, saveTemplate: Boolean(input.saveTemplate),
-      ...(input.environment ? { environment: input.environment } : {}),
-      ...(project ? { project } : {}),
-      createdAt: Date.now(), phase: 'creating', next: 0, steps: [], attempt: 0,
-      superegoWanted: source.commit, superegoSource: source.dir, superegoName: `${source.name}${source.warning ? `; ${source.warning}` : ''}`,
-      commands: {}, warnings: {}, asleep: false, lastBusyAt: Date.now(), lanes: {}, cost: { seconds: 0 },
-    }
-    kept.machines.push(rec)
-    await save()
+    const id = `cm-${Date.now().toString(36)}${random()}`
+    await record({
+      id, name, provider, size: input.size, purpose, saveTemplate: Boolean(input.saveTemplate),
+      ...(input.environment ? { environment: input.environment } : {}), ...(project ? { project } : {}), ...(given ? { given } : {}),
+    })
     void exclusive(id, () => pipeline(id))
     return { id, name }
   }
 
+  /** A new machine's record, on disk before anything of it is asked for. */
+  async function record(of: Pick<Rec, 'id' | 'name' | 'provider' | 'size' | 'purpose' | 'saveTemplate'> & Partial<Rec>) {
+    const sizes = deps.sizes.map((s) => s.id)
+    if (!sizes.includes(of.size)) throw new RpcError('invalid_params', `No size ${of.size}: ${sizes.join(', ')}`)
+    const source = await deps.superegoSource()
+    kept.machines.push({
+      createdAt: Date.now(), phase: 'creating', next: 0, steps: [], attempt: 0,
+      superegoWanted: source.commit, superegoSource: source.dir, superegoName: `${source.name}${source.warning ? `; ${source.warning}` : ''}`,
+      commands: {}, warnings: {}, lastBusyAt: Date.now(), lanes: {}, cost: { seconds: 0 }, ...of,
+    })
+    await save()
+  }
+
+  /** Its failed step to be run again, from its start: a command of it that ended isn't followed again. */
+  const again = (id: string) => change(id, (r) => {
+    r.phase = 'creating'
+    r.attempt++
+    delete r.error
+    const step = STEPS[r.next]
+    if (step) delete r.commands[step]
+  })
+
   async function retry(id: string) {
     const rec = must(id)
-    if (rec.phase !== 'failed') throw new RpcError('not_failed', `${rec.name} hasn't failed`)
-    await change(id, (r) => {
-      r.phase = 'creating'
-      r.attempt++
-      delete r.error
-      // A step that failed is run again from its start; a command of it that ended isn't followed again.
-      const step = STEPS[r.next]
-      if (step) delete r.commands[step]
-    })
+    if (rec.phase !== 'failed') throw new RpcError('not_failed', `${nameOf(rec)} hasn't failed`)
+    if (rec.start) throw new RpcError('a_start', 'Try again in its thread')
+    await again(id)
     void exclusive(id, () => pipeline(id))
     return { id }
   }
 
+  /** One that was never added, or never taken over: the core deletes the rest (`machine.delete`). */
   async function remove(id: string) {
     const rec = must(id)
+    if (isOwned(rec)) throw new RpcError('owned', `${nameOf(rec)} is deleted by Superego, once what it has is home`)
+    if (rec.start) throw new RpcError('a_start', 'Cancel it in its thread')
     controllers.get(id)?.abort()
     return exclusive(id, async () => {
-      await change(id, (r) => { r.phase = 'deleting'; delete r.error })
-      try {
-        unwatch(id)
-        if (rec.link) await deps.host.remove(rec.link).catch((error) => {
-          if (!/no machine|not found/i.test(message(error))) throw error
-        })
-        if (rec.boxId) await (await provider()).remove(rec.boxId)
-        kept.machines = kept.machines.filter((m) => m.id !== id)
-        await deps.logs.drop(id)
-        await save()
-      } catch (error) {
-        await change(id, (r) => { r.phase = 'failed'; r.error = `Delete failed: ${message(error)}` })
-        throw error
-      }
+      if (rec.link && entryOf(rec)) await deps.host.remove(rec.link)
+      await erase(rec)
     })
   }
 
   async function rerunSetup(id: string) {
     const rec = must(id)
-    if (!rec.project) throw new RpcError('no_project', `${rec.name} has no project to set up`)
+    if (!rec.project) throw new RpcError('no_project', `${nameOf(rec)} has no project to set up`)
     if (rec.phase !== 'ready' || !rec.boxId) throw new RpcError('not_ready', `${rec.name} isn't ready`)
-    const p = await provider()
+    const p = await providerOf(rec.provider)
     const b = await p.get(rec.boxId)
     if (!b) throw new RpcError('gone', `${rec.name}'s Box is gone`)
     if (b.labels[LABEL] !== deps.machineId) throw new RpcError('not_ours', `${b.name} isn't a Box this machine's cloud-machines made: left alone`)
-    if (rec.asleep) await wakeNow(id)
+    if (stateOf(id) !== 'connected') throw new RpcError('asleep', `${nameOf(rec)} isn't up: wake it first`)
     void exclusive(id, async () => {
       try { await runSetup(find(id)!, deps.signal, false) } catch (error) {
         if (deps.signal.aborted) return
@@ -1114,17 +1392,28 @@ export function createEngine(deps: Deps) {
   }
 
   async function start() {
-    kept = await deps.file.read()
+    const read = await deps.file.read()
+    kept = {
+      ...read,
+      machines: read.machines.map((m) => ({ ...m, provider: m.provider ?? 'cubicle' })),
+      templates: read.templates.map((x) => ({ ...x, provider: x.provider ?? 'cubicle' })),
+    }
+    for (const rec of kept.machines) if (rec.phase === 'creating' && rec.project && !rec.given) {
+      const head = await headOf(deps.git, rec.project.source).catch(() => undefined)
+      if (head) rec.given = { commit: head.commit, base: head.branch ?? 'main' }
+    }
     started = true
+    if (!deps.host.lacking()) await own()
     for (const rec of kept.machines) {
+      // A start's is taken up as the core asks for it again, or given up as it says so.
+      if (rec.start && rec.phase !== 'ready') continue
       if (rec.phase === 'creating') void exclusive(rec.id, () => pipeline(rec.id))
-      else if (rec.phase === 'deleting') void remove(rec.id).catch(() => {})
+      else if (rec.phase === 'deleting') void exclusive(rec.id, () => erase(rec)).catch((error) => console.error(`cloud-machines: deleting ${rec.name}: ${message(error)}`))
       else if (rec.phase === 'ready') {
         watch(rec)
         if (rec.setup?.state === 'running' && !rec.setup.inCreation) {
           void exclusive(rec.id, async () => { await runSetup(rec, deps.signal, false).catch(() => {}) })
         }
-        if (rec.waking) void wakeNow(rec.id).catch((error) => console.error(`cloud-machines: waking ${rec.name}: ${message(error)}`))
       }
     }
     publish()
@@ -1138,9 +1427,10 @@ export function createEngine(deps: Deps) {
   }
 
   async function applyIdle() {
-    const p = await provider()
     for (const rec of kept.machines) {
-      if (rec.boxId && rec.phase !== 'deleting') await p.setIdle(rec.boxId, deps.idleSeconds()).catch((error) => console.error(`cloud-machines: idle timer of ${rec.name}: ${message(error)}`))
+      if (!rec.boxId || rec.phase === 'deleting') continue
+      const p = await providerOf(rec.provider)
+      await p.setIdle(rec.boxId, deps.idleSeconds()).catch((error) => console.error(`cloud-machines: idle timer of ${rec.name}: ${message(error)}`))
     }
   }
 
@@ -1148,7 +1438,7 @@ export function createEngine(deps: Deps) {
   async function work(id: string): Promise<Before> {
     const rec = must(id)
     let failed: string | undefined
-    if (rec.phase === 'ready' && !rec.asleep && rec.boxId && rec.project) {
+    if (rec.phase === 'ready' && stateOf(id) === 'connected' && rec.boxId && rec.project) {
       try {
         const now = await workOf(rec)
         if (now) await change(id, (r) => { r.work = now; delete r.sleptAt })
@@ -1167,17 +1457,17 @@ export function createEngine(deps: Deps) {
 
   /** A template deleted by the user: its snapshot, which is this extension's. */
   async function forgetTemplate(snapshot: string) {
-    if (!kept.templates.some((x) => x.snapshot === snapshot)) throw new RpcError('not_found', 'No such template')
-    await (await provider()).snapshotRemove(snapshot)
+    const template = kept.templates.find((x) => x.snapshot === snapshot)
+    if (!template) throw new RpcError('not_found', 'No such template')
+    await (await providerOf(template.provider)).snapshotRemove(snapshot)
     kept.templates = kept.templates.filter((x) => x.snapshot !== snapshot)
     await save()
   }
 
   return {
     start, tick, create, retry, remove, rerunSetup, rebuild, applyIdle, work, overview, forgetTemplate,
-    wake: wakeNow,
+    prepare, discard, owner, removeLeft,
     sleep: (id: string) => sleepNow(id, 'user'),
-    byLink: (link: string) => kept.machines.find((m) => m.link === link),
     kept: () => kept,
     started: () => started,
     idle: async (id: string) => { await (locks.get(id) ?? Promise.resolve()) },

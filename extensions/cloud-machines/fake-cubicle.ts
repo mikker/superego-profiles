@@ -14,7 +14,7 @@ import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { boxScriptsRun, STAND_INS } from './fake-runners.ts'
 
 export type Seen = { method: string; path: string; auth?: string; key?: string; body?: any }
@@ -72,10 +72,10 @@ const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
 const now = () => new Date().toISOString()
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/
 
-const read = (request: IncomingMessage) => new Promise<string>((resolve) => {
-  let text = ''
-  request.on('data', (chunk) => { text += chunk })
-  request.on('end', () => resolve(text))
+const read = (request: IncomingMessage) => new Promise<Buffer>((resolve) => {
+  const chunks: Buffer[] = []
+  request.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+  request.on('end', () => resolve(Buffer.concat(chunks)))
 })
 
 /** A stub of Superego's command for a Box here: `threads --json` answers what the test wrote to ~/threads.json. */
@@ -143,6 +143,9 @@ export async function fakeCubicle(options: FakeOptions) {
   /** Held before a command of that script runs (a test's way to stop the world mid-step). */
   const gates = new Map<string, Promise<void>>()
   const sizes = options.sizes ?? ['small', 'default']
+  /** `down`: nothing answers. `refuseReplay`: a create asked for again under its key is refused so. */
+  const state: { down: boolean; refuseReplay?: { status: number; code: string } } = { down: false }
+  let account = 'org-1'
   let maxSnapshots = options.maxSnapshots === undefined ? 3 : options.maxSnapshots
 
   const fail = (res: ServerResponse, status: number, code: string, message: string, reason?: string) => {
@@ -254,16 +257,18 @@ export async function fakeCubicle(options: FakeOptions) {
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '/', 'http://x')
-    const text = await read(req)
-    const body = text ? JSON.parse(text) : undefined
+    const bytes = await read(req)
+    // A file's bytes are kept out of what was asked: they're the Box's, and said nowhere.
+    const body = bytes.length && req.headers['content-type'] !== 'application/octet-stream' ? JSON.parse(bytes.toString('utf8')) : undefined
     const auth = req.headers.authorization
     const idem = req.headers['idempotency-key'] as string | undefined
     seen.push({ method: req.method ?? 'GET', path: `${url.pathname}${url.search}`, ...(auth ? { auth } : {}), ...(idem ? { key: idem } : {}), ...(body !== undefined ? { body } : {}) })
+    if (state.down) return req.socket.destroy()
     if (auth !== `Bearer ${options.key}`) return fail(res, 401, 'unauthenticated', 'Missing or invalid credentials')
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
     const [v1, kind, ref, sub, cmd, leaf] = parts
     if (v1 !== 'v1') return fail(res, 404, 'not_found', 'No such route')
-    if (kind === 'me') return json(res, 200, { id: 'acme/api', identity: 'acme/api', sshGateway: { host: 'ssh.cubicle.test', publicKey: HOST_KEY }, orgs: [{ id: 'org-1', name: 'acme', role: 'owner', personal: false, boxCreateAllowed: true, suspended: false, plan: 'payg', quotas: { maxConcurrentBoxes: 10, maxSavedSnapshots: maxSnapshots, allowedBoxSizes: sizes } }] })
+    if (kind === 'me') return json(res, 200, { id: 'acme/api', identity: 'acme/api', sshGateway: { host: 'ssh.cubicle.test', publicKey: HOST_KEY }, orgs: [{ id: account, name: 'acme', role: 'owner', personal: false, boxCreateAllowed: true, suspended: false, plan: 'payg', quotas: { maxConcurrentBoxes: 10, maxSavedSnapshots: maxSnapshots, allowedBoxSizes: sizes } }] })
     if (kind === 'orgs' && sub === 'environments') return json(res, 200, { items: Object.entries(environments).map(([name, vars]) => ({ name, variables: Object.keys(vars).map((v) => ({ name: v, secret: !options.plainVariables?.includes(v), updatedAt: now(), ...(options.plainVariables?.includes(v) ? { value: vars[v] } : {}) })), boxCount: 0, createdAt: now() })), next: null })
     if (kind === 'snapshots') {
       if (!ref) return json(res, 200, { items: [...snapshots.values()].map(snapJson), next: null })
@@ -286,6 +291,7 @@ export async function fakeCubicle(options: FakeOptions) {
       const extra = Object.keys(body ?? {}).find((k) => !allowed.includes(k))
       if (extra) return fail(res, 400, 'invalid_request', `Unknown field ${extra}`)
       if (conflicting('box', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
+      if (idem && making.has(idem) && state.refuseReplay) return fail(res, state.refuseReplay.status, state.refuseReplay.code, state.refuseReplay.code)
       if (idem && making.has(idem)) return json(res, 200, boxJson(await making.get(idem)!))
       const fault = faultFor('create')
       if (fault) return fail(res, fault.status, fault.code, fault.message ?? fault.code, fault.reason)
@@ -321,7 +327,7 @@ export async function fakeCubicle(options: FakeOptions) {
       return json(res, settled ? 200 : 202, boxJson(box))
     }
     const box = findBox(ref)
-    if (!box) return fail(res, 404, 'not_found', 'No such Box')
+    if (!box || account !== 'org-1') return fail(res, 404, 'not_found', 'No such Box')
     if (!sub && req.method === 'GET') return json(res, 200, boxJson(box))
     if (!sub && req.method === 'DELETE' && busy.has(box.id)) return fail(res, 409, 'conflict', 'A snapshot is in progress', 'box_busy')
     if (!sub) {
@@ -342,6 +348,14 @@ export async function fakeCubicle(options: FakeOptions) {
         res.writeHead(204)
         return res.end()
       }
+    }
+    if (sub === 'files' && req.method === 'PUT') {
+      if (box.state !== 'running') return fail(res, 409, 'conflict', 'Box is not running', 'box_not_running')
+      const path = join(box.home, url.searchParams.get('path')!)
+      await mkdir(dirname(path), { recursive: true })
+      await rm(path, { force: true })
+      await writeFile(path, bytes, { mode: 0o600 })
+      return json(res, 200, { path })
     }
     const route = sub === 'start' ? 'start' : sub === 'pause' ? 'pause' : !sub && req.method === 'DELETE' ? 'delete' : sub === 'snapshots' ? 'snapshot' : sub === 'commands' && !cmd && req.method === 'POST' ? 'command' : undefined
     if (route) {
@@ -431,6 +445,7 @@ export async function fakeCubicle(options: FakeOptions) {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   return {
+    state,
     base, root, seen, boxes, commands, snapshots, scripts,
     /** A Box made outside this extension (the user's own), to show it's never touched. */
     async addBox(body: { name: string; labels?: Record<string, string>; size?: string }) { return makeBox(body, undefined) },
@@ -447,6 +462,8 @@ export async function fakeCubicle(options: FakeOptions) {
       gates.set(script, new Promise<void>((resolve) => { release = resolve }))
       return () => { gates.delete(script); release() }
     },
+    /** The key is another account's from now: none of these Boxes is seen by it. */
+    setAccount(id: string) { account = id },
     setMaxSnapshots(max: number | null) { maxSnapshots = max },
     /** The next call to `route` fails so. */
     fault(f: Fault) { faults.push(f) },
@@ -454,8 +471,6 @@ export async function fakeCubicle(options: FakeOptions) {
     lose(route: Route, afterMs = 0) { lost.push({ route, afterMs }) },
     /** The next Box made ends `failed`, saying this. */
     failNextCreate(why: string) { failNextCreate = why },
-    /** An ssh connection to it (Superego's link, a push): Cubicle's gateway starts a paused Box. */
-    connect(id: string) { const b = boxes.get(id); if (b && b.state === 'paused') { b.state = 'running'; b.expiresAt = null } },
     homeOf: (id: string) => join(root, id),
     /** Whether the runners are stand-ins here. */
     standIns,
