@@ -10,6 +10,7 @@ export const about = {
 export const KEY = {
   apiKey: 'cloud-machines.api-key',
   idleMinutes: 'cloud-machines.idleMinutes',
+  fromSource: 'cloud-machines.superegoFromSource',
   superego: 'cloud-machines.superegoCheckout',
 } as const
 

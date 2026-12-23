@@ -98,7 +98,7 @@ export type World = Awaited<ReturnType<typeof world>>
 const worlds: { close(): Promise<void> }[] = []
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 
-export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number; connectMs?: number; snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number } = {}) {
+export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number; connectMs?: number; snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean } = {}) {
   const fake = await fakeCubicle({
     key: API_KEY, environments: { app: { RAILS_MASTER_KEY: MASTER_KEY } }, createMs: options.createMs ?? 40, snapshotMs: options.snapshotMs ?? 40, waitMs: 10,
     ...(options.maxSnapshots !== undefined ? { maxSnapshots: options.maxSnapshots } : {}),
@@ -127,6 +127,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   const handle: { engine?: Engine } = {}
   const knownHosts = options.knownHosts ?? join(await mkdtemp(join(tmpdir(), 'cm-ssh-')), 'known_hosts')
   const extension = cloudMachinesExtension({
+    superegoUrl: superegoRepo,
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
     timing: { tickMs: 60, pollMs: 20, connectMs: options.connectMs ?? 3_000, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
@@ -134,6 +135,8 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   })
   const daemon = await testDaemon({ extensions: [extension] })
   await daemon.setSecret(KEY.apiKey, API_KEY)
+  // From the checkout, unless a test is about releases (the default, off).
+  if (!options.release) await daemon.dispatch('settings.set', { key: KEY.fromSource, value: true })
   await daemon.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
   const project = await daemon.dispatch<{ id: string }>('project.create', { path: app, name: 'Acme App' })
   const overview = await daemon.watch<Overview>(VALUE)

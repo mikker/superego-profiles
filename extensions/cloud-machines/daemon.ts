@@ -11,13 +11,18 @@ import { join } from 'node:path'
 import { bool, defineAction, defineDaemonExtension, obj, opt, RpcError, str, type DaemonApi, type Json } from 'superego'
 import { cubicle, SIZES, type CubicleOptions } from './cubicle.ts'
 import { createEngine, EMPTY, TIMING, type Engine, type Host, type Kept, type Timing } from './engine.ts'
-import { git as realGit, pinHostKey, type Git } from './local.ts'
+import { git as realGit, pinHostKey, superegoFromCheckout, superegoRelease, type Git, type SuperegoSource } from './local.ts'
 import type { Provider } from './provider.ts'
 import { about, ACTIONS, KEY, METHODS, PROJECT_SETTING, VALUE, type Options, type Overview, type ProjectChoice } from './shared.ts'
 
 export const NO_KEY = 'Add your Cubicle API key in Settings → Cloud machines (an org key with write scope, from cubicle.sh).'
 
+/** Where its releases are: private, so with the user's git sign-in. */
+export const SUPEREGO_URL = 'https://github.com/githubnext/superego.git'
+
 export type CloudOptions = {
+  /** Superego's repository (a test's own). */
+  superegoUrl?: string
   cubicle?: CubicleOptions
   /** A provider of the test's own (the API key is still read, and handed to it). */
   provider?: (key: string) => Provider
@@ -41,7 +46,8 @@ export function cloudMachinesExtension(options: CloudOptions = {}) {
       settings: [
         { key: KEY.apiKey, title: 'Cubicle API key', description: 'An organization key with write scope.', type: { type: 'secret', placeholder: 'cbk_…' } },
         { key: KEY.idleMinutes, title: 'Sleep after', description: 'Minutes with nothing working.', type: { type: 'number', min: 1, max: 240, step: 1 }, default: 5 },
-        { key: KEY.superego, title: 'Superego checkout', description: 'Cloud machines get Superego from its main branch.', type: { type: 'string', placeholder: '~/dev/superego' }, default: '~/dev/superego' },
+        { key: KEY.fromSource, title: 'Superego from source', description: 'From your checkout’s main branch, not the newest release.', type: { type: 'boolean' }, default: false },
+        { key: KEY.superego, title: 'Superego checkout', description: 'For Superego from source.', type: { type: 'string', placeholder: '~/dev/superego' }, default: '~/dev/superego' },
       ],
     }],
     setup: (superego) => setup(superego, options),
@@ -90,6 +96,22 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     ...options.host,
   }
 
+  // One at a time: two machines made at once would clone it twice.
+  let fetching: Promise<SuperegoSource> | undefined
+  async function superegoSource(): Promise<SuperegoSource> {
+    const g = options.git ?? realGit
+    if (superego.settings.get<boolean>(KEY.fromSource)) {
+      const dir = expand(superego.settings.get<string>(KEY.superego) || '~/dev/superego')
+      return superegoFromCheckout(g, dir).catch(() => {
+        throw new RpcError('no_superego', `No Superego checkout at ${dir}: set where yours is in Settings → Cloud machines, or turn Superego from source off`)
+      })
+    }
+    fetching ??= superegoRelease(g, join(superego.dir, 'superego.git'), options.superegoUrl ?? SUPEREGO_URL).finally(() => { fetching = undefined })
+    return fetching.catch((error) => {
+      throw new RpcError('no_superego', `Couldn't get Superego's newest release: ${message(error)}`, { hint: 'It comes from GitHub with your own git sign-in: gh auth login, then gh auth setup-git.' })
+    })
+  }
+
   const engine = createEngine({
     provider, sizes: SIZES, machineId: superego.machine.id, host, git: options.git ?? realGit,
     file: { read: async () => ({ ...EMPTY, ...(await file.read() as unknown as Kept) }), save: (kept) => file.save(kept as unknown as Json) },
@@ -101,7 +123,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     },
     pinHostKey: (host, key) => pinHostKey(host, key, ...(options.knownHosts ? [options.knownHosts] : [])),
     idleSeconds: () => Math.max(60, Math.round((superego.settings.get<number>(KEY.idleMinutes) ?? 5) * 60)),
-    superegoCheckout: () => expand(superego.settings.get<string>(KEY.superego) || '~/dev/superego'),
+    superegoSource,
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
     publish: (overview) => { last = overview; show() },
     problem: (words) => superego.problem(`cloud-machines: ${words}`),

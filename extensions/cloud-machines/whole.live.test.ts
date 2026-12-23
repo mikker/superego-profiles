@@ -1,7 +1,7 @@
 // The whole of it against real Cubicle, in a daemon of its own: a machine made for a project (Superego's repo, in a
 // scratch clone), its .agents/setup run, templates saved, a second made from them, an agent at work there with a model,
 // asleep by itself after, woken, deleted. Skipped unless CUBICLE_LIVE_KEY is set; CM_SUPEREGO names the Superego
-// checkout, CM_ENVIRONMENT the Cubicle environment with a model key. It costs a few cents and takes some 15 minutes;
+// checkout (CM_FROM_SOURCE=1: machines get its main, not the newest release), CM_ENVIRONMENT the Cubicle environment with a model key. It costs a few cents and takes some 15 minutes;
 // every Box and template it made is deleted at the end, whatever happened, and what couldn't be is named.
 //
 //   CUBICLE_LIVE_KEY=cbk_… CM_SUPEREGO=~/dev/superego CM_ENVIRONMENT=superego \
@@ -62,6 +62,8 @@ describe.skipIf(!key)('a whole cloud machine, live', () => {
     daemon = await testDaemon({ ...app, extensions: [cloudMachinesExtension({ engine: (e) => { engine = e } })], reaches: [{ label: 'other', daemon: other }] })
     const d = daemon
     await d.setSecret(KEY.apiKey, key!)
+    // The newest release, as by default; CM_FROM_SOURCE: the checkout's main.
+    if (process.env.CM_FROM_SOURCE) await d.dispatch('settings.set', { key: KEY.fromSource, value: true })
     await d.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
     await d.dispatch('settings.set', { key: KEY.idleMinutes, value: 1 })
     const project = await d.dispatch<{ id: string }>('project.create', { path: clone, name: 'Whole' })

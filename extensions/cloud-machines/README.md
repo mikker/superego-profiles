@@ -8,8 +8,10 @@ provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API
 ## Setup
 
 - **Settings → Cloud machines**: a Cubicle org API key with write scope (kept in Superego's secret store), how many
-  minutes with nothing working before a machine sleeps (5), and where your Superego checkout is (`~/dev/superego`:
-  a Box gets Superego from its `main`, pushed over ssh; nothing on the Box needs GitHub).
+  minutes with nothing working before a machine sleeps (5), and which Superego a Box gets: the newest release, or with
+  **Superego from source** on, the `main` of your checkout (`~/dev/superego`). Either is pushed from this computer over
+  ssh, so nothing on the Box needs GitHub; the release is fetched here with your own git sign-in (`gh auth setup-git`)
+  and kept in `~/.superego/extensions/cloud-machines/superego.git`. A machine keeps the one it was made with.
 - Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a Box at `<box-id>@ssh.cubicle.sh`.
   Superego connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
   `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).

@@ -8,7 +8,7 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { RpcError, type MachineEntry, type ThreadInfo, type WorktreeStatus } from 'superego'
 import { ended, ProviderError, type Box, type Command, type Provider, type Size } from './provider.ts'
-import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git } from './local.ts'
+import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git, type SuperegoSource } from './local.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
   LABEL, RECORD_LABEL, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
@@ -41,6 +41,9 @@ export type Rec = {
   from?: { kind: 'image' | 'base' | 'project'; snapshot?: string; superego?: string; setupHash?: string | null; checkout?: string }
   /** The Superego commit wanted (the user's checkout as creation started) and the one installed. */
   superegoWanted?: string
+  /** Where that commit is on this computer, and what it's called (`v0.21.0`). */
+  superegoSource?: string
+  superegoName?: string
   superego?: string
   checkout?: string
   branch?: string
@@ -137,7 +140,8 @@ export type Deps = {
   idleSeconds(): number
   /** `host`'s ssh key put in the user's known_hosts; a different one there already is refused, never replaced. */
   pinHostKey(host: string, publicKey: string): Promise<void>
-  superegoCheckout(): string
+  /** What a Box's Superego is pushed from: the newest release, or the user's checkout (a setting). */
+  superegoSource(): Promise<SuperegoSource>
   project(id: string): Promise<{ id: string; name: string; paths: string[] } | undefined>
   publish(overview: Omit<Overview, 'configured'>): void
   problem(message: string): void
@@ -332,14 +336,6 @@ export function createEngine(deps: Deps) {
 
   const dirOf = (rec: Rec) => `dev/${rec.project!.slug}`
 
-  async function superegoCommit() {
-    const dir = deps.superegoCheckout()
-    const commit = await deps.git.run(dir, ['rev-parse', 'refs/heads/main']).catch(() => deps.git.run(dir, ['rev-parse', 'HEAD'])).catch(() => {
-      throw new RpcError('no_superego', `No Superego checkout at ${dir}: set where yours is in Settings → Cloud machines (a Box gets Superego from it)`)
-    })
-    return commit
-  }
-
   /** Why a step doesn't run for this machine (said in its list), or nothing: it runs. */
   function skipOf(rec: Rec, step: Step): string | undefined {
     const from = rec.from
@@ -425,10 +421,11 @@ export function createEngine(deps: Deps) {
     },
     async superego(rec, signal) {
       const commit = rec.superegoWanted!
-      await push(deps.git, deps.superegoCheckout(), deps.host.gitUrl(box(rec), SUPEREGO_DIR), commit, 'main')
+      await push(deps.git, rec.superegoSource!, deps.host.gitUrl(box(rec), SUPEREGO_DIR), commit, 'main')
       const c = await long(rec, 'superego', scriptArgv('install-superego.sh'), { timeoutSeconds: 30 * 60, kind: 'superego', signal })
       if (c.state !== 'complete' || c.exitCode !== 0) throw failedCommand(c)
       await change(rec.id, (r) => { r.superego = commit })
+      return rec.superegoName
     },
     async 'base-template'(rec, signal) {
       const said = await saveTemplate(rec, { kind: 'base', superego: rec.superegoWanted!, size: rec.size }, signal)
@@ -1038,7 +1035,7 @@ export function createEngine(deps: Deps) {
       await deps.git.run(source, ['rev-parse', 'HEAD']).catch(() => { throw new RpcError('no_checkout', `${p.name} isn't a git checkout with a commit here (${source})`) })
       project = { id: p.id, name: p.name, slug: slugOf(p.name), source }
     }
-    const superegoWanted = await superegoCommit()
+    const source = await deps.superegoSource()
     const id = `cm-${Date.now().toString(36)}${random()}`
     const purpose = input.purpose ?? 'machine'
     const name = input.name ?? (purpose === 'template' ? `sgcm-template-${random()}` : `${project?.slug ?? 'superego'}-${random()}`)
@@ -1046,7 +1043,8 @@ export function createEngine(deps: Deps) {
       id, name, size: input.size, purpose, saveTemplate: Boolean(input.saveTemplate),
       ...(input.environment ? { environment: input.environment } : {}),
       ...(project ? { project } : {}),
-      createdAt: Date.now(), phase: 'creating', next: 0, steps: [], attempt: 0, superegoWanted,
+      createdAt: Date.now(), phase: 'creating', next: 0, steps: [], attempt: 0,
+      superegoWanted: source.commit, superegoSource: source.dir, superegoName: `${source.name}${source.warning ? `; ${source.warning}` : ''}`,
       commands: {}, warnings: {}, asleep: false, lastBusyAt: Date.now(), lanes: {}, cost: { seconds: 0 },
     }
     kept.machines.push(rec)

@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { spawnGroup } from 'superego'
@@ -64,6 +64,43 @@ export function withoutCredentials(url: string) {
 export async function identityOf(g: Git, dir: string) {
   const [name, email] = await Promise.all([g.run(dir, ['config', 'user.name']).catch(() => ''), g.run(dir, ['config', 'user.email']).catch(() => '')])
   return { name, email }
+}
+
+/** What a Box's Superego is pushed from: a repository on this computer, the commit there, and its name for people. */
+export type SuperegoSource = { dir: string; commit: string; name: string; warning?: string }
+
+/** Superego from the user's own checkout: its main (else what's checked out). */
+export async function superegoFromCheckout(g: Git, dir: string): Promise<SuperegoSource> {
+  const commit = await g.run(dir, ['rev-parse', 'refs/heads/main']).catch(() => g.run(dir, ['rev-parse', 'HEAD']))
+  return { dir, commit, name: `${commit.slice(0, 7)} from source` }
+}
+
+/**
+ * Superego's newest release, from a bare clone of its repository kept at `dir` (made the first time, its tags fetched
+ * after), with the user's own git sign-in to GitHub. One that can't be fetched again is used as it is, said in `warning`.
+ */
+export async function superegoRelease(g: Git, dir: string, url: string): Promise<SuperegoSource> {
+  let warning: string | undefined
+  if (await g.run(dir, ['rev-parse', '--git-dir']).then(() => true, () => false)) {
+    await g.run(dir, ['fetch', '--quiet', '--force', 'origin', '+refs/tags/v*:refs/tags/v*']).catch((error: Error) => {
+      warning = `couldn't look for a newer release: ${error.message}`
+    })
+  } else {
+    // Beside it first, then in its place: a clone cut off half way is never taken for one.
+    await mkdir(dirname(dir), { recursive: true })
+    const partial = `${dir}.${process.pid}.partial`
+    try {
+      await rm(partial, { recursive: true, force: true })
+      await g.run(dirname(dir), ['clone', '--quiet', '--bare', url, partial])
+      await rename(partial, dir)
+    } finally {
+      await rm(partial, { recursive: true, force: true })
+    }
+  }
+  const tags = (await g.run(dir, ['tag', '--list', 'v*', '--sort=-v:refname'])).split('\n')
+  const tag = tags.find((name) => /^v\d+\.\d+\.\d+$/.test(name))
+  if (!tag) throw new Error(`no release in ${withoutCredentials(url)}`)
+  return { dir, commit: await g.run(dir, ['rev-parse', `${tag}^{commit}`]), name: tag, ...(warning ? { warning } : {}) }
 }
 
 /** `commit` to `branch` of the checkout at `url` (a Box's, over ssh), forced: the checkout there is the Box's copy. */
