@@ -209,6 +209,41 @@ echo "done"
   expect(r.ms).toBeLessThan(15_000)
 }, 20_000)
 
+  /** A machine to install the basics on: apt as `apt` has it (its Nth call in $n), and nothing else really installed. */
+  async function fresh(apt: string) {
+    const bin = join(home, '.local', 'bin')
+    await mkdir(bin, { recursive: true })
+    const stub = (name: string, text: string) => writeFile(join(bin, name), `#!/usr/bin/env bash\n${text}\n`, { mode: 0o755 })
+    await stub('sudo', 'case $1 in tee) cat > /dev/null ;; loginctl) ;; *) exec "$@" ;; esac')
+    await stub('apt-get', `for a in "$@"; do case $a in update | install) what=$a; break ;; esac; done\necho "$what" >> "$HOME/apt.calls"\nn=$(grep -c "^$what$" "$HOME/apt.calls")\n${apt}`)
+    await stub('cloud-init', 'echo "$*" >> "$HOME/cloud-init.calls"; exit 2')
+    await stub('dpkg-query', 'exit 1')
+    for (const name of ['mise', 'npm', 'yarn', 'sleep']) await stub(name, 'exit 0')
+    return run(scriptArgv('install-base.sh'), { PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`, CLOUD_MACHINES_APT_WAIT: '2' })
+  }
+  const LOCKED = 'echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 531 (apt-get)"; echo "E: Unable to lock directory /var/lib/apt/lists/"; exit 100'
+  const calls = async (file: string) => (await readFile(join(home, file), 'utf8')).trim().split('\n')
+
+  it('installs the basics once a fresh machine’s own apt is done: its first boot waited for, a lock it holds tried again', async () => {
+    const r = await fresh(`[[ $what == update && $n -le 3 ]] && { ${LOCKED}; }\n[[ $what == install && $n == 1 ]] && { echo "E: Could not get lock /var/cache/apt/archives/lock"; exit 100; }\nexit 0`)
+    expect(r.out).toContain('==> Base ready')
+    expect(r.code).toBe(0)
+    expect(await calls('cloud-init.calls')).toEqual(['status --wait'])
+    expect(await calls('apt.calls')).toEqual(['update', 'update', 'update', 'update', 'install', 'install'])
+  }, 20_000)
+
+  it('gives up on a lock that’s never let go, saying whose; and on what isn’t a lock after three tries', async () => {
+    const held = await fresh(LOCKED)
+    expect(held.code).not.toBe(0)
+    expect(held.out).toContain('held by process 531')
+    expect(held.out).toContain('==> Gave up: another apt held its lock for 2 seconds')
+    expect(held.out).not.toContain('Base ready')
+    await rm(join(home, 'apt.calls'))
+    const broken = await fresh('[[ $what == install ]] && { echo "E: Unable to locate package nope"; exit 100; }\nexit 0')
+    expect(broken.code).not.toBe(0)
+    expect(await calls('apt.calls')).toEqual(['update', 'install', 'install', 'install'])
+  }, 30_000)
+
   /** systemd as a script sees it: its units and what runs, a line each in ~/units; sudo, loginctl, and nobody killed. */
   async function systemd(units: string, more = '') {
     const bin = join(home, '.local', 'bin')
