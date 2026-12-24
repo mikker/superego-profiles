@@ -34,7 +34,7 @@ try:
     said = {}
     if names[:1] == ['--projects']:
         said['projects'] = projects()
-        folders = [os.path.relpath(p, HOME) if p.startswith(HOME + '/') else p for project in said['projects'] for p in project['paths']]
+        folders = [os.path.relpath(p, HOME) if (p + '/').startswith(HOME + '/') else p for project in said['projects'] for p in project['paths']]
         names = list(dict.fromkeys(names[1:] + folders))
         # A project's folder that's no repository has nothing git keeps: said, so it isn't taken for nothing.
         said['plain'] = [n for n in names if there(os.path.join(HOME, n)) and not there(os.path.join(HOME, n, '.git'))]

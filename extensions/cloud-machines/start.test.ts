@@ -124,6 +124,21 @@ it('a start given up isn’t over while it can’t be known whether a Box was ma
   expect(w.engine().kept().machines).toEqual([])
 }, 30_000)
 
+it('a start tried again after its VM was deleted gets another: no key of the first one’s is asked with again', async () => {
+  const w = await world()
+  await ready(w)
+  const start = await w.start('k1')
+  const first = await w.engine().prepare('cubicle', start, { size: 'small', environment: 'app' }, fakeJob(start.id).job)
+  await w.machines.core.delete(first.machine)
+  await w.engine().discard('cubicle', start.id)
+  expect(w.fake.boxes.size).toBe(0)
+  const second = await w.engine().prepare('cubicle', start, { size: 'small', environment: 'app' }, fakeJob(start.id).job)
+  expect(second.machine).not.toBe(first.machine)
+  expect(w.fake.boxes.size).toBe(1)
+  // Its setup ran on it: not taken for the first one's.
+  expect((await readFile(join(second.cwd, '..', '..', 'setup.runs'), 'utf8')).trim().split('\n')).toHaveLength(1)
+}, 30_000)
+
 it('given up while Cubicle still stores the template saved from it: stopped, and asked again until it can be deleted', async () => {
   const w = await world({ uploadMs: 900 })
   await ready(w)

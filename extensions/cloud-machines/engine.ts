@@ -382,7 +382,7 @@ export function createEngine(deps: Deps) {
     let id = rec.commands[slot]
     if (id && !await p.command(box, id).catch(() => null)) id = undefined
     if (!id) {
-      const c = await p.run(box, argv, { timeoutSeconds: options.timeoutSeconds, ...(options.env ? { env: options.env } : {}), key: `${rec.id}-${slot}-${rec.attempt}` })
+      const c = await p.run(box, argv, { timeoutSeconds: options.timeoutSeconds, ...(options.env ? { env: options.env } : {}), key: `${box}-${slot}-${rec.attempt}` })
       id = c.id
       const started = id
       await change(rec.id, (r) => { r.commands[slot] = started })
@@ -513,7 +513,8 @@ export function createEngine(deps: Deps) {
           name: rec.name, size: rec.size, labels: { [LABEL]: deps.machineId, [RECORD_LABEL]: rec.id },
           ...(rec.environment ? { environment: rec.environment } : {}),
           ...(template ? { template: template.snapshot } : {}),
-          idleSeconds: deps.idleSeconds(), key: `${rec.id}-box-${rec.creates ?? 0}`,
+          // This record's alone: a start tried again after its VM was deleted has its id, and the provider remembers.
+          idleSeconds: deps.idleSeconds(), key: `${rec.id}-${rec.createdAt.toString(36)}-box-${rec.creates ?? 0}`,
         }
         // On disk before it's asked for: whatever happens, this is the one there may be.
         await change(rec.id, (r) => { r.from = from; r.creating = box })
@@ -762,7 +763,7 @@ export function createEngine(deps: Deps) {
         return `not saved: ${room.why}`
       }
       const name = next.kind === 'base' ? `sgcm-base-${next.superego.slice(0, 7)}` : `sgcm-${slugOf(rec.project!.slug)}-${(next.setupHash ?? 'none').slice(0, 8)}`
-      const snap = await p.snapshot(rec.boxId!, name.slice(0, 63), `${rec.id}-${next.kind}-template-${rec.attempt}`)
+      const snap = await p.snapshot(rec.boxId!, name.slice(0, 63), `${rec.boxId}-${next.kind}-template-${rec.attempt}`)
       // Kept as ours from the moment it exists, so it's never left uncounted.
       kept.templates.push({ ...next, snapshot: snap.id, createdAt: Date.now() })
       await save()
@@ -992,7 +993,7 @@ export function createEngine(deps: Deps) {
     try {
       const p = await providerOf(rec.provider)
       const c = await p.run(rec.boxId, scriptArgv('keep-awake.sh', String(t.quietSeconds), String(t.keepAwakeEvery)), {
-        timeoutSeconds: t.keepAwakeSeconds, key: `${id}-keep-awake-${rec.keptAwake ?? 0}`,
+        timeoutSeconds: t.keepAwakeSeconds, key: `${rec.boxId}-keep-awake-${rec.keptAwake ?? 0}`,
       })
       await change(id, (r) => { r.commands['keep-awake'] = c.id; delete r.warnings.awake })
     } catch (error) {

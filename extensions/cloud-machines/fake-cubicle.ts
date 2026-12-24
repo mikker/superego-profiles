@@ -382,7 +382,7 @@ export async function fakeCubicle(options: FakeOptions) {
       return json(res, 200, boxJson(box))
     }
     if (sub === 'snapshots' && req.method === 'POST') {
-      if (conflicting('snap', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
+      if (conflicting('snap', idem, { box: box.id, body })) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
       if (idem && keys.has(`snap:${idem}`)) return json(res, 200, snapJson(snapshots.get(keys.get(`snap:${idem}`)!)!))
       if (maxSnapshots !== null && snapshots.size >= maxSnapshots) return fail(res, 403, 'quota_exceeded', 'Saved snapshot limit reached')
       const id = uuid()
@@ -405,7 +405,7 @@ export async function fakeCubicle(options: FakeOptions) {
     if (sub === 'commands') {
       if (!cmd && req.method === 'POST') {
         if (box.state !== 'running') return fail(res, 409, 'conflict', 'Box is not running', 'box_not_running')
-        if (conflicting('cmd', idem, body)) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
+        if (conflicting('cmd', idem, { box: box.id, body })) return fail(res, 409, 'conflict', 'Idempotency-Key reused with other parameters', 'idempotency_conflict')
         if (idem && keys.has(`cmd:${idem}`)) {
           const c = commands.get(keys.get(`cmd:${idem}`)!)!
           return json(res, 202, commandJson(c))

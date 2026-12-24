@@ -145,3 +145,22 @@ it('large files git LFS keeps beside git don’t come with a branch, so they’r
   await archive({}, quiet)
   expect(quiet.said.asked).toEqual([])
 }, 40_000)
+
+it('Opus 2: projects that aren’t in git are asked about in one question, and the rest comes home', async () => {
+  const w = await world()
+  await w.daemon.until(() => Boolean(w.machines.state.owner), 'owned')
+  const { id } = await w.create()
+  const m = await w.until(id, (x) => x.shown === 'awake', 'awake')
+  const home = w.box(id).home
+  await mkdir(join(home, 'notes'), { recursive: true })
+  await writeFile(join(home, 'notes', 'idea.txt'), 'x')
+  await mkdir(join(home, '.superego'), { recursive: true })
+  await writeFile(join(home, '.superego', 'projects.json'), JSON.stringify({ projects: [{ id: 'p-notes', name: 'Notes', paths: [join(home, 'notes')] }, { id: 'p-home', name: 'Home', paths: [home] }], declined: [] }))
+  const own = await commit(join(home, 'dev', 'acme-app'), 'kept.txt')
+  const { owner } = w.engine()
+  const job = fakeJob('job', { 'plain:': 'delete', 'name:': 'other' })
+  const brought = await owner.archive({ machine: m.link!, threads: [] }, job.job)
+  expect(job.said.asked[0]).toMatchObject({ title: '2 projects aren’t in git', detail: 'What’s in them is deleted with the VM.', items: ['~/notes', '~'], choices: [{ id: 'cancel' }, { id: 'delete', label: 'Delete them' }] })
+  expect(await has(w.app, own)).not.toBe('')
+  expect(await owner.print(m.link!, { last: true })).toBe(brought.print)
+}, 40_000)

@@ -92,8 +92,8 @@ export async function bringHome(vm: Vm, git: Git, options: {
     let stashes = false
     if (now.plain?.length) {
       await job.ask({
-        id: `plain:${sha(now.plain)}`, title: `${now.plain.length === 1 ? 'A project isn’t' : `${now.plain.length} projects aren’t`} in git`, detail: 'What’s in it is deleted with the VM.', items: now.plain.map((dir) => dir.startsWith('/') ? dir : `~/${dir}`), dialog: true,
-        choices: [keep('Cancel'), { id: 'delete', label: 'Delete it', style: 'danger' }],
+        id: `plain:${sha(now.plain)}`, title: `${now.plain.length === 1 ? 'A project isn’t' : `${now.plain.length} projects aren’t`} in git`, detail: `What’s in ${now.plain.length === 1 ? 'it' : 'them'} is deleted with the VM.`, items: now.plain.map((dir) => dir === '.' ? '~' : dir.startsWith('/') ? dir : `~/${dir}`), dialog: true,
+        choices: [keep('Cancel'), { id: 'delete', label: now.plain.length === 1 ? 'Delete it' : 'Delete them', style: 'danger' }],
       })
     }
     if (loose.length) {
