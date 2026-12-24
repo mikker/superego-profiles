@@ -246,17 +246,25 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     const { size = SIZES[0]!.id, environment, saveTemplate } = choiceOf(project ? (await superego.projects.get(project)).settings : undefined)
     return { size, environment, saveTemplate }
   }
-  /** The first time a project's thread gets a VM: which environment they get, asked once, before anything's made. */
-  async function environmentFor(start: PlaceStart, job: JobHandle, project: string) {
+  /**
+   * The environment a project's VMs get, '' for none: as remembered for it; else the only one there is; else, of several,
+   * `ask`: the likely one first, the last any VM got. One remembered that the account no longer has isn't.
+   */
+  async function environmentOf(remembered: string | undefined, ask: (names: string[]) => string | Promise<string>) {
+    if (remembered === '') return ''
     const names = await environments()
-    if (!names.length) return ''
+    if (remembered && names.includes(remembered)) return remembered
+    const last = engine.lastEnvironment('cubicle')
+    const likely = [...names].sort((a, b) => Number(b === last) - Number(a === last))
+    return likely.length > 1 ? ask(likely) : likely[0] ?? ''
+  }
+  /** Which of several, asked the first time a project's thread gets a VM, before anything's made. */
+  async function askEnvironment(names: string[], job: JobHandle, project: string) {
     const answer = await job.ask({
       id: 'environment', title: `Which environment do ${project}’s VMs get?`, detail: 'Its variables, such as model keys, reach everything that runs there.',
       choices: [...names.map((name) => ({ id: `env:${name}`, label: name })), { id: 'none', label: 'None' }],
     })
-    const environment = answer.startsWith('env:') ? answer.slice(4) : ''
-    if (start.project) await superego.projects.update(start.project, { settings: { [PROJECT.environment]: environment } })
-    return environment
+    return answer.startsWith('env:') ? answer.slice(4) : ''
   }
   const committed = ({ cwd }: PlaceQuery) => g.run(cwd, ['rev-parse', '--quiet', '--verify', 'HEAD']).then(() => true, () => false)
   const offer = (spec: PlaceSpec) => { superego.place(spec); options.place?.(spec) }
@@ -274,12 +282,19 @@ function setup(superego: DaemonApi, options: CloudOptions) {
       const files = (await g.run(cwd, ['status', '--porcelain'])).split('\n').filter(Boolean).length
       const from = `${branch ?? commit.slice(0, 7)} as it is on this computer`
       // Not known isn't in the way of anything: the models are there once it's up.
-      const models = await engine.models(id, (await chosen(project)).environment || null, await superegoNow()).catch((error) => { console.error(`cloud-machines: the models a new one will have: ${message(error)}`); return undefined })
+      const models = await (async () => {
+        const environment = await environmentOf((await chosen(project)).environment, ([likely]) => likely!)
+        return engine.models(id, environment || null, await superegoNow())
+      })().catch((error) => { console.error(`cloud-machines: the models a new one will have: ${message(error)}`); return undefined })
       return { ...(models ? { models } : {}), note: files ? `${from} · ${files} uncommitted file${files === 1 ? ' stays' : 's stay'} here` : from }
     },
     async prepare(start, job) {
       const choice = await chosen(start.project)
-      const environment = choice.environment ?? (engine.knows(start.id) ? '' : await environmentFor(start, job, start.project ? (await superego.projects.get(start.project)).name : 'this folder'))
+      // Made already, it has the one it was made with.
+      if (engine.knows(start.id)) return engine.prepare(id, start, { ...choice, environment: null }, job)
+      const project = start.project ? await superego.projects.get(start.project) : undefined
+      const environment = await environmentOf(choice.environment, (names) => askEnvironment(names, job, project?.name ?? 'this folder'))
+      if (project && environment !== choice.environment) await superego.projects.update(project.id, { settings: { [PROJECT.environment]: environment } })
       return engine.prepare(id, start, { ...choice, environment }, job)
     },
     discard: (start) => engine.discard(id, start),

@@ -74,25 +74,56 @@ it('leaves out what looks like a credential by its name or by what’s in it, no
   expect(credentials).toHaveLength(8)
 }, 20_000)
 
+const TWO = { farm: { OPENROUTER_API_KEY: 'x' }, work: { ANTHROPIC_API_KEY: 'x' } }
+const envOf = async (w: Awaited<ReturnType<typeof world>>, project = w.project.id) => {
+  const { models } = await w.handle.place!.describe({ cwd: w.app, project })
+  return models && 'env' in models ? [models.env, models.about] : models
+}
+
 it('asks which environment a project’s VMs get, once, before anything’s made; remembered for it, None too', async () => {
-  const w = await world()
+  const w = await world({ environments: TWO })
   await w.daemon.until(() => Boolean(w.handle.place), 'the place')
+  // None used yet: told of the one the question offers first.
+  expect(await envOf(w)).toEqual([['OPENROUTER_API_KEY'], 'Key from the farm environment'])
   const start = await w.start('e1')
   // The run ends at the question, as the core has it.
   const asked = fakeJob(start.id, { environment: () => { throw new Error('suspended') } })
   await expect(w.handle.place!.prepare(start, asked.job)).rejects.toThrow('suspended')
-  expect(asked.said.asked[0]).toMatchObject({ title: 'Which environment do Acme App’s VMs get?', choices: [{ id: 'env:app', label: 'app' }, { id: 'none', label: 'None' }] })
+  expect(asked.said.asked[0]).toMatchObject({ title: 'Which environment do Acme App’s VMs get?', choices: [{ id: 'env:farm', label: 'farm' }, { id: 'env:work', label: 'work' }, { id: 'none', label: 'None' }] })
   expect(w.fake.boxes.size).toBe(0)
-  await w.handle.place!.prepare(start, fakeJob(start.id, { environment: 'env:app' }).job)
-  expect([...w.fake.boxes.values()][0]!.environment).toBe('app')
+  await w.handle.place!.prepare(start, fakeJob(start.id, { environment: 'env:work' }).job)
+  expect([...w.fake.boxes.values()][0]!.environment).toBe('work')
   const second = await w.start('e2')
   const quiet = fakeJob(second.id)
   await w.handle.place!.prepare(second, quiet.job)
   expect(quiet.said.asked).toEqual([])
-  await w.daemon.dispatch('project.update', { id: w.project.id, settings: { [PROJECT.environment]: '' } })
-  const third = await w.start('e3')
-  await w.handle.place!.prepare(third, fakeJob(third.id).job)
+
+  // Another project's first: the last one used is what it's told of, and offered first; after a restart too.
+  await w.daemon.restart()
+  await w.daemon.until(() => Boolean(w.handle.engine?.started()) && w.machines.state.owned === 2, 'back')
+  const other = await w.daemon.dispatch<{ id: string }>('project.create', { path: await repo({ 'a.txt': 'a' }), name: 'Other' })
+  expect(await envOf(w, other.id)).toEqual([['ANTHROPIC_API_KEY'], 'Key from the work environment'])
+  const its = { ...await w.start('e3'), project: other.id }
+  const again = fakeJob(its.id, { environment: 'none' })
+  await w.handle.place!.prepare(its, again.job)
+  expect(again.said.asked[0]!.choices.map((c) => c.label)).toEqual(['work', 'farm', 'None'])
   expect([...w.fake.boxes.values()][2]!.environment).toBeNull()
+  // None is an answer: it isn't asked again, nor told of another's.
+  expect(await envOf(w, other.id)).toBeUndefined()
+}, 60_000)
+
+it('uses the only environment there is without asking, and tells of its models before the first VM; with none, nothing', async () => {
+  const w = await world({ environments: { farm: TWO.farm } })
+  await w.daemon.until(() => Boolean(w.handle.place), 'the place')
+  expect(await envOf(w)).toEqual([['OPENROUTER_API_KEY'], 'Key from the farm environment'])
+  const start = await w.start('o1')
+  const quiet = fakeJob(start.id)
+  await w.handle.place!.prepare(start, quiet.job)
+  expect(quiet.said.asked).toEqual([])
+  expect([...w.fake.boxes.values()][0]!.environment).toBe('farm')
+  const none = await world({ environments: {} })
+  await none.daemon.until(() => Boolean(none.handle.place), 'the place')
+  expect(await envOf(none)).toBeUndefined()
 }, 40_000)
 
 const model = (value: string, group: string) => ({ value, label: value, group, thinking: [] })

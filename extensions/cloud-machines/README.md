@@ -20,9 +20,10 @@ this extension makes them and answers for them: how one stands, start it, stop i
   `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).
   The gateway's host key (from Cubicle's API) is added to `~/.ssh/known_hosts` before the first connection; a different
   key there already stops it, saying so, and is never replaced.
-- **Models** come from a Cubicle environment's variables (`OPENROUTER_API_KEY`), which reach everything that runs there. The
-  first thread a project starts on a VM asks which environment its VMs get; after that it's in the project's settings,
-  with their size and whether a template is saved. No key of this computer's is ever copied.
+- **Models** come from a Cubicle environment's variables (`OPENROUTER_API_KEY`), which reach everything that runs there. With
+  one environment in the account, every project's VMs get that. With several, the first thread a project starts on a VM
+  asks which, the last one used first, and until then the model menu is that one's. After that it's in the project's
+  settings, with their size and whether a template is saved. No key of this computer's is ever copied.
 - **Copied to new cloud VMs** (Settings): your global instructions, skills, profiles and this computer's instructions, each off
   until you turn it on. Plain files only: links aren't followed, and what looks like a credential by its name or its
   contents stays here (the machine's log says which). They're copied after every template is saved, so none has them.

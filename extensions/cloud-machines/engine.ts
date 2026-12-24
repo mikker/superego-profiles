@@ -124,7 +124,7 @@ export type Lane = { activeAt: number; seenAt: number; title?: string; branch?: 
 /** A Box with this extension's label that no record here knows: stopped, and shown for the user to delete. */
 export type Left = { provider: string; box: string; name: string }
 
-export type Kept = { version: 1; machines: Rec[]; templates: Template[]; left?: Left[] }
+export type Kept = { version: 1; machines: Rec[]; templates: Template[]; left?: Left[]; /** The environment a machine last got, by provider. */ environments?: Record<string, string> }
 export const EMPTY: Kept = { version: 1, machines: [], templates: [] }
 
 export type Host = {
@@ -1556,6 +1556,7 @@ export function createEngine(deps: Deps) {
     const sizes = deps.sizes.map((s) => s.id)
     if (!sizes.includes(of.size)) throw new RpcError('invalid_params', `No size ${of.size}: ${sizes.join(', ')}`)
     const source = await deps.superegoSource()
+    if (of.environment) kept.environments = { ...kept.environments, [of.provider]: of.environment }
     kept.machines.push({
       createdAt: Date.now(), phase: 'creating', step: 'box', steps: [], attempt: 0,
       superegoWanted: source.commit, superegoSource: source.dir, superegoName: `${source.name}${source.warning ? `; ${source.warning}` : ''}`,
@@ -1734,7 +1735,7 @@ export function createEngine(deps: Deps) {
 
   return {
     start, tick, create, retry, remove, rerunSetup, rebuild, applyIdle, work, overview, forgetTemplate,
-    prepare, discard, knows: (start: string) => Boolean(find(idOf(start))), owner, removeLeft, models, update,
+    prepare, discard, lastEnvironment: (provider: string) => kept.environments?.[provider], knows: (start: string) => Boolean(find(idOf(start))), owner, removeLeft, models, update,
     sleep: (id: string) => sleepNow(id, 'user'),
     kept: () => kept,
     started: () => started,
