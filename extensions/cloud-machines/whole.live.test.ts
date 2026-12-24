@@ -1,136 +1,209 @@
-// The whole of it against real Cubicle, in a daemon of its own: a machine made for a project (Superego's repo, in a
-// scratch clone), its .agents/setup run, templates saved, a second made from them, an agent at work there with a model,
-// asleep by itself after, woken, deleted. Skipped unless CUBICLE_LIVE_KEY is set; CM_SUPEREGO names the Superego
-// checkout (CM_FROM_SOURCE=1: machines get its main, not the newest release), CM_ENVIRONMENT the Cubicle environment with a model key. It costs a few cents and takes some 15 minutes;
-// every Box and template it made is deleted at the end, whatever happened, and what couldn't be is named.
+// A thread's whole life on a VM against real Cubicle, in a daemon of its own: started from a small project's commit, its
+// .agents/setup run, a model picked that isn't there, an agent at work, put to sleep and left so, written to and woken,
+// everything stopped for a last look and brought back, archived with what it hadn't committed; then another given up
+// halfway. Skipped unless CUBICLE_LIVE_KEY is set; CM_SUPEREGO names the Superego checkout whose main the VMs get
+// (CM_RELEASE=1: the newest release), CM_ENVIRONMENT the Cubicle environment with a model key. A few cents, some 12 minutes; every
+// Box and template it made is deleted at the end, whatever happened, and what couldn't be is named.
 //
 //   CUBICLE_LIVE_KEY=cbk_… CM_SUPEREGO=~/dev/superego CM_ENVIRONMENT=superego \
-//     superego extension test "$PWD/whole.live.test.ts" --timeout 2400
-import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+//     superego extension test "$PWD/whole.live.test.ts" --timeout 2500
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { createServer, type Server } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
-import { afterAll, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { ThreadInfo } from 'superego'
 import { testDaemon, type TestDaemon } from 'superego/testing'
 import { cubicle } from './cubicle.ts'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine } from './engine.ts'
-import { ACTIONS, KEY, LABEL, METHODS, VALUE, type MachineView, type Overview } from './shared.ts'
+import { ACTIONS, KEY, LABEL, PROJECT, RECORD_LABEL } from './shared.ts'
+import { at, repo } from './test-world.ts'
 
 const key = process.env.CUBICLE_LIVE_KEY
 const superegoRepo = (process.env.CM_SUPEREGO ?? '~/dev/superego').replace(/^~/, homedir())
-const environment = process.env.CM_ENVIRONMENT
-const sh = promisify(execFile)
+const environment = process.env.CM_ENVIRONMENT ?? 'superego'
 const began = Date.now()
 const say = (what: string, answer: unknown = '') => console.log(`live +${Math.round((Date.now() - began) / 1000)}s: ${what}${answer === '' ? '' : `: ${typeof answer === 'string' ? answer : JSON.stringify(answer)}`}`)
+type Job = { id: string; token: string; what: string; state: 'running' | 'asking' | 'failed'; title: string; detail?: string; items?: string[]; choices?: { id: string; label: string; pick?: string; cancel?: true }[] }
 
-describe.skipIf(!key)('a whole cloud machine, live', () => {
-  let daemon: TestDaemon | undefined
-  let other: TestDaemon | undefined
-  let engine: Engine
-  let clone: string
+describe.skipIf(!key)('a thread’s whole life on a VM, live', () => {
+  const daemons: TestDaemon[] = []
+  const folders: string[] = []
+  const servers: Server[] = []
+  let engine: Engine | undefined
   let mine = ''
 
-  // What it made, by its own record and by what Cubicle lists (a run that failed early included), then listed again.
-  afterAll(async () => {
+  // What it made, by its own record and by what Cubicle lists (a run that failed early included), then listed again. Part
+  // of the test, in its time: a Box can be a while going, and the runner gives a hook of its own 30 seconds.
+  const cleanUp = async () => {
     const c = cubicle(key!)
     const kept = engine?.kept()
     const templates = new Set(kept?.templates.map((t) => t.snapshot) ?? [])
     for (const m of kept?.machines ?? []) if (m.boxId) mine ||= (await c.get(m.boxId).catch(() => undefined))?.labels[LABEL] ?? ''
-    await daemon?.close().catch((error) => console.error('live: closing the daemon:', error))
-    await other?.close().catch((error) => console.error('live: closing the other daemon:', error))
-    if (clone) await rm(clone, { recursive: true, force: true })
+    for (const d of daemons.reverse()) await d.close().catch((error) => console.error('live: closing a daemon:', error))
+    for (const server of servers) server.close()
+    for (const folder of folders) await rm(folder, { recursive: true, force: true })
     const boxes = async () => mine ? await c.list({ [LABEL]: mine }) : []
     for (const box of await boxes()) await c.remove(box.id).catch((error) => console.error(`live: deleting ${box.name}: ${error}`))
     for (const id of templates) await c.snapshotRemove(id).catch((error) => console.error(`live: deleting snapshot ${id}: ${error}`))
     const left = [...(await boxes()).map((b) => `Box ${b.name}`), ...(await c.snapshots()).filter((x) => templates.has(x.id)).map((x) => `snapshot ${x.name}`)]
-    if (!mine && kept?.machines.length) left.push('a Box whose label could not be read: look in the dashboard for whole-…')
+    if (!mine && kept?.machines.length) left.push('a Box whose label could not be read: look in the dashboard')
     if (left.length) throw new Error(`live: STILL THERE, delete by hand: ${left.join('; ')}`)
     say('cleaned up, and nothing of it is listed any more')
-  }, 300_000)
+  }
 
-  it('makes one, works, sleeps, wakes and goes', async () => {
-    clone = await mkdtemp(join(tmpdir(), 'cm-whole-'))
-    await sh('git', ['clone', '-q', superegoRepo, clone])
-    await sh('git', ['-C', clone, 'remote', 'set-url', 'origin', 'https://github.com/githubnext/superego.git'])
-    // A daemon keeps machines at all only once it's given one: another of the test's own.
-    other = await testDaemon({})
-    // `superego` is the command its links run there: the app's id, a test's own unless named.
-    const app = { appId: 'superego' }
-    daemon = await testDaemon({ ...app, extensions: [cloudMachinesExtension({ engine: (e) => { engine = e } })], reaches: [{ label: 'other', daemon: other }] })
-    const d = daemon
-    await d.setSecret(KEY.apiKey, key!)
-    // The newest release, as by default; CM_FROM_SOURCE: the checkout's main.
-    if (process.env.CM_FROM_SOURCE) await d.dispatch('settings.set', { key: KEY.fromSource, value: true })
-    await d.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
-    await d.dispatch('settings.set', { key: KEY.idleMinutes, value: 1 })
-    const project = await d.dispatch<{ id: string }>('project.create', { path: clone, name: 'Whole' })
-    const overview = await d.watch<Overview>(VALUE)
-    let step = ''
-    let failed = ''
-    const until = async (id: string, check: (m: MachineView) => boolean, what: string, minutes: number) => {
-      const o = await overview.until((o) => {
-        const m = o?.machines.find((x) => x.id === id)
-        if (!m) return false
-        const now = JSON.stringify([m.shown, m.error, m.steps?.filter((s) => s.state !== 'done')])
-        if (now !== step) say(m.name, step = now)
-        if (m.shown === 'failed') { failed = m.id; throw new Error(`failed: ${m.error}`) }
-        return check(m)
-      }, what, minutes * 60_000).catch(async (error) => {
-        // Its log goes with the daemon's folder: what it says, before that.
-        for (const kind of failed ? ['create', 'tools', 'superego'] : []) {
-          const { text } = await d.call<{ text: string }>(METHODS.log, { id: failed, kind }).catch(() => ({ text: '' }))
-          if (text) console.log(`live: ${kind} log, its end:\n${text.slice(-2500)}`)
-        }
-        throw error
-      })
-      return o.machines.find((x) => x.id === id)!
-    }
-    const make = async (saveTemplate: boolean) => {
-      const at = Date.now()
-      const { id } = await d.dispatch<{ id: string }>(ACTIONS.create, { size: 'small', project: project.id, ...(environment ? { environment } : {}), saveTemplate })
-      const made = await until(id, (m) => m.shown === 'awake' || m.shown === 'setup failed', 'awake', 25)
-      say(`${made.shown} after ${Math.round((Date.now() - at) / 1000)}s`, made)
-      mine ||= (await cubicle(key!).get(engine.kept().machines.find((m) => m.id === id)!.boxId!))!.labels[LABEL]!
-      return made
-    }
-    const rec = (id: string) => engine.kept().machines.find((m) => m.id === id)!
-
-    const first = await make(true)
-    expect(first.shown).toBe('awake')
-    say('templates', engine.kept().templates)
-
-    const second = await make(true)
-    expect(second.shown).toBe('awake')
-
-    // An agent there, with the environment's model key.
-    const link = rec(second.id).link!
-    const call = <T>(method: string, params: unknown) => d.call<T>('relay.call', { machine: link, method, params })
-    if (environment) {
-      const [there] = await call<{ paths: string[] }[]>('project.list', {})
-      say('the project there', there?.paths)
-      const thread = await call<ThreadInfo>('thread.start', { cwd: there!.paths[0], title: 'Live', prompt: 'With separate bash calls, one per turn: run `sleep 50`, three times; then answer with the output of `node --version` and `git status --short | wc -l`.' })
-      const at = Date.now()
-      await new Promise((r) => setTimeout(r, 150_000))
-      say('150s in, with a 1-minute idle timer', { box: (await cubicle(key!).get(rec(second.id).boxId!))?.state, thread: (await call<ThreadInfo[]>('thread.list', {})).find((t) => t.id === thread.id)?.status })
-      expect((await cubicle(key!).get(rec(second.id).boxId!))?.state).toBe('running')
-      await until(second.id, () => Date.now() - at > 200_000, 'the agent done', 5)
-    }
-    await until(second.id, (m) => m.shown === 'asleep', 'asleep by itself', 20)
-    say('asleep; its Box', (await cubicle(key!).get(rec(second.id).boxId!))?.state)
-    await new Promise((r) => setTimeout(r, 120_000))
-    const still = (await cubicle(key!).get(rec(second.id).boxId!))?.state
-    say('two minutes later', still)
-    expect(still).toBe('asleep')
-
-    const at = Date.now()
-    await d.dispatch('machine.wake', { id: rec(second.id).link! })
-    await until(second.id, (m) => m.shown === 'awake', 'awake again', 5)
-    say(`woken in ${Math.round((Date.now() - at) / 1000)}s`)
-    for (const m of [second, first]) await d.dispatch(ACTIONS.remove, { id: m.id })
-    await overview.until((o) => o?.machines.length === 0, 'both deleted', 120_000)
-    expect(await cubicle(key!).list({ [LABEL]: mine })).toEqual([])
+  it('starts, works, sleeps, wakes, is looked at a last time and goes on, and is archived; another is given up', async () => {
+    try { await live() } finally { await cleanUp() }
   }, 2_400_000)
+
+  async function live() {
+    const farm = await repo({
+      'README.md': '# farm\n', '.gitignore': 'config/\n',
+      '.agents/setup': '#!/usr/bin/env bash\nset -e\nmkdir -p config\necho made > config/local\necho "setup ran, cloud=$SUPEREGO_CLOUD"\n',
+      '.agents/resume': '#!/usr/bin/env bash\ndate >> ~/resumed\n',
+    }, ['.agents/setup', '.agents/resume'])
+    folders.push(farm)
+    const c = cubicle(key!)
+    // `superego` is the command its links run there: the app's id, a test's own unless named. The VM's Superego takes
+    // its last orders only from a home of the same app.
+    const app = { appId: 'superego' }
+    const other = await testDaemon({ ...app, model: 'echo' })
+    daemons.push(other)
+    const ways = new Map<string, string>()
+    const reached: { at: number; state: string | undefined }[] = []
+    const home = await testDaemon({
+      ...app, model: 'echo', extensions: [cloudMachinesExtension({ engine: (e) => { engine = e } })],
+      // A test daemon links to an owned machine as to a test daemon of this computer's: here, over real ssh, as the app does.
+      owned: (target) => ({ app: other.app, dataDir: ways.get(target) ?? overSsh(target) }) as TestDaemon,
+      linked: (target) => { void c.get(target.split('@')[0]!).then((b) => { reached.push({ at: Date.now(), state: b?.state }) }, () => {}) },
+    })
+    /** A folder standing for the daemon at `target`: its socket's other end is `ssh <target> superego connect --start`. */
+    function overSsh(target: string) {
+      const dir = mkdtempSync(join(tmpdir(), 'cml-'))
+      folders.push(dir)
+      ways.set(target, dir)
+      const socket = join(dir, 's')
+      const server = createServer((conn) => {
+        const ssh = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', '--', target, 'superego connect --start'], { stdio: ['pipe', 'pipe', 'pipe'] })
+        let why = ''
+        ssh.stderr.on('data', (chunk) => { why = `${why}${chunk}`.slice(-500) })
+        conn.pipe(ssh.stdin)
+        ssh.stdout.pipe(conn)
+        ssh.stdin.on('error', () => {})
+        conn.on('error', () => {})
+        conn.on('close', () => ssh.kill())
+        ssh.on('close', (code) => { if (code && !conn.destroyed) say(`ssh ended (${code})`, why.trim()); conn.destroy() })
+      })
+      servers.push(server)
+      server.listen(socket)
+      writeFileSync(join(dir, 'test-socket'), socket)
+      return dir
+    }
+    daemons.push(home)
+    await home.setSecret(KEY.cubicle, key!)
+    if (!process.env.CM_RELEASE) await home.dispatch('settings.set', { key: KEY.fromSource, value: true })
+    await home.dispatch('settings.set', { key: KEY.superego, value: superegoRepo })
+    const project = await home.dispatch<{ id: string }>('project.create', { path: farm, name: 'Farm' })
+    await home.until(async () => home.dispatch('project.update', { id: project.id, settings: { [PROJECT.environment]: environment } }).then(() => true, () => false), 'the environment offered', 30_000)
+    await home.until(async () => (await home.dispatch<{ id: string }[]>('place.list', { cwd: farm })).some((p) => p.id === 'cloud-machines.cubicle'), 'the place offered', 30_000)
+
+    const jobs = await home.watch<Record<string, Job>>('jobs')
+    let last = ''
+    /** Until `done`, telling each step; a failure ends it, a question is answered by `answers` (its choice's id, or a value picked). */
+    const follow = async (done: () => boolean | Promise<boolean>, what: string, minutes: number, answers: (job: Job) => { choice: string; value?: string } | undefined = () => undefined) => {
+      const answered = new Set<string>()
+      await home.until(async () => {
+        for (const job of Object.values(jobs.value ?? {})) {
+          const now = `${job.what} ${job.state}: ${job.title}${job.detail ? ` (${job.detail})` : ''}`
+          if (now !== last) say(last = now)
+          if (job.state === 'failed') {
+            const { text } = await home.dispatch<{ text: string }>('job.log', { job: job.id }).catch(() => ({ text: '' }))
+            throw new Error(`${now}\n${text.slice(-2500)}`)
+          }
+          if (job.state !== 'asking' || answered.has(job.token)) continue
+          const answer = answers(job)
+          if (!answer) throw new Error(`Asked, and nothing to say: ${now} ${JSON.stringify(job.choices)}`)
+          answered.add(job.token)
+          say(`answering ${answer.choice}`, job.items ?? job.choices?.map((x) => x.label))
+          await home.dispatch('job.answer', { job: job.id, token: job.token, ...answer })
+        }
+        return done()
+      }, what, minutes * 60_000)
+    }
+    const whereIs = (thread: string) => home.dispatch<{ machine: string; thread: string } | null>('thread.where', { machine: 'local', thread })
+
+    // 1. Started, with a model that isn't there.
+    say('what’s known of it', await home.dispatch('place.describe', { place: 'cloud-machines.cubicle', cwd: farm, project: project.id }))
+    const start = await home.call<ThreadInfo>('thread.start', {
+      cwd: farm, title: 'Feed them', place: 'cloud-machines.cubicle', requestId: 'live-1', model: 'openrouter/none/such',
+      prompt: 'Run these with bash, then answer "fed": `echo oats > food.txt && git add food.txt && git commit -m "Oats"`; `echo maybe > loose.txt`; `(setsid sleep 3000 > /dev/null 2>&1 &)`.',
+    })
+    const gone = async () => { const to = await whereIs(start.id); return to !== null && to.machine !== 'local' }
+    await follow(gone, 'the thread there', 20, (job) => {
+      const cheap = job.choices?.find((x) => /haiku|flash|mini/i.test(x.label)) ?? job.choices?.find((x) => !x.pick && !x.cancel)
+      return cheap && { choice: cheap.id }
+    })
+    const { machine, thread } = (await whereIs(start.id))!
+    const rec = engine!.kept().machines[0]!
+    const box = rec.boxId!
+    mine = (await c.get(box))!.labels[LABEL]!
+    say('there', { machine, thread, box, steps: rec.steps.map((s) => `${s.step}: ${s.note ?? s.state}`), warnings: rec.warnings })
+    const relay = <T>(method: string, params: unknown = {}) => home.call<T>('relay.call', { machine, method, params })
+    const status = async () => (await relay<ThreadInfo[]>('thread.list')).find((t) => t.id === thread)?.status.state
+    const read = async () => (await relay<{ answer?: string }>('thread.read', { thread })).answer ?? ''
+    const settled = async (what: string) => {
+      await home.until(async () => ['done', 'idle', 'error'].includes(await status().catch(() => '') ?? ''), what, 240_000)
+      expect(await status(), await relay<{ text?: string }>('thread.lastAnswer', { thread }).then(JSON.stringify, String)).not.toBe('error')
+    }
+    await settled('its work done')
+    const on = async (script: string) => (await c.exec(box, ['bash', '-c', script])).stdout.trim()
+    say('on it', await on('cd ~/dev/farm && git status --short --branch && git log --oneline -3 && cat ~/resumed'))
+    expect(await on('cd ~/dev/farm && git branch --show-current')).toBe('feed-them')
+
+    // 2. Asleep, and left so.
+    await home.dispatch(ACTIONS.sleep, { id: rec.id })
+    await home.until(async () => (await c.get(box))?.state === 'asleep', 'asleep', 120_000)
+    say('asleep')
+    // Read from the copy here.
+    expect(await read()).toMatch(/fed/i)
+    const asleep = Date.now()
+    await new Promise((r) => setTimeout(r, 60_000))
+    // Nothing of home's reached for it, which Cubicle's gateway would have started it for.
+    expect(reached.filter((x) => x.at > asleep)).toEqual([])
+    expect((await c.get(box))!.state).toBe('asleep')
+
+    // 3. Written to: woken, and answered.
+    const woke = Date.now()
+    await relay('thread.send', { thread, text: 'Answer with the output of `cat food.txt` and nothing else.', requestId: 'live-2' })
+    await home.until(async () => (await c.get(box))?.state === 'running', 'woken', 120_000)
+    await home.until(async () => (await read().catch(() => '')).includes('oats'), 'answered', 240_000)
+    say(`answered ${Math.round((Date.now() - woke) / 1000)}s after it was written to`)
+
+    // 4. Archived. What it left is committed; then, as everything's stopped for the last look, a service of its user's writes
+    // a file: not what was agreed to, so all of it is put back, Superego too, and it's asked again; then its branch is here.
+    await on('mkdir -p ~/.config/systemd/user && printf "[Service]\\nExecStart=/bin/sleep 3000\\nExecStop=/bin/sh -c \\"echo late > /home/cubicle/dev/farm/late.txt\\"\\n" > ~/.config/systemd/user/late.service && export XDG_RUNTIME_DIR=/run/user/$(id -u) && systemctl --user daemon-reload && systemctl --user start late')
+    await relay('thread.archive', { thread })
+    const asked: string[] = []
+    await follow(async () => (await c.get(box)) === null && !Object.keys(jobs.value ?? {}).length, 'archived', 15, (job) => { asked.push(...job.items ?? []); return { choice: 'commit' } })
+    expect(asked).toEqual(['loose.txt', 'late.txt'])
+    expect(await at(farm, 'show', 'feed-them:late.txt')).toBe('late')
+    expect(await at(farm, 'log', '--format=%s', 'main..feed-them')).toBe('Work in progress: Feed them\nWork in progress: Feed them\nOats')
+    expect(await at(farm, 'show', 'feed-them:loose.txt')).toBe('maybe')
+    const ended = JSON.stringify(await home.call('thread.archived', {}))
+    expect(ended).toContain('feed-them is on this computer')
+    say('archived', { commits: await at(farm, 'log', '--oneline', 'main..feed-them'), left: engine!.kept().machines.length })
+
+    // 5. Another, given up as it's made: nothing of it is left.
+    const second = await home.call<ThreadInfo>('thread.start', { cwd: farm, title: 'Never mind', prompt: 'hello', place: 'cloud-machines.cubicle', requestId: 'live-4' })
+    await home.until(() => Boolean(engine!.kept().machines[0]?.boxId), 'its Box', 120_000)
+    const label = engine!.kept().machines[0]!.id
+    const job = Object.values(jobs.value!).find((x) => x.what === 'start')!
+    await home.dispatch('job.answer', { job: job.id, token: job.token, choice: job.choices!.find((x) => x.cancel)!.id })
+    await home.until(async () => engine!.kept().machines.length === 0 && (await c.list({ [LABEL]: mine, [RECORD_LABEL]: label })).length === 0, 'nothing left of it', 180_000)
+    say('given up', { start: second.id })
+    expect(await c.list({ [LABEL]: mine })).toEqual([])
+  }
 })

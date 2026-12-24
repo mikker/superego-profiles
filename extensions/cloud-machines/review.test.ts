@@ -71,7 +71,7 @@ it('2: a create refused for its environment keeps the template it was to start f
   const first = await w.create()
   await w.until(first.id, (x) => x.shown === 'awake', 'awake')
   expect(w.overview.value.templates).toHaveLength(1)
-  const { id } = await w.create({ environment: 'gone-since' })
+  const { id } = await w.engine().create({ size: 'small', project: w.project.id, environment: 'gone-since' })
   await w.until(id, (x) => x.shown === 'failed', 'failed')
   expect(w.overview.value.templates).toHaveLength(1)
   expect(w.fake.snapshots.size).toBe(1)
@@ -98,6 +98,8 @@ it('4: a Box that slept by its idle timer warns before deletion that its work wa
   let before = await w.daemon.call<Before>('cloud-machines.work', { id })
   expect(before).toMatchObject({ fresh: true, working: ['t1'], waiting: [] })
   w.machines.show(m.link!, [idle('t1')])
+  // A thread's own (a kept one is started before it's deleted).
+  w.machines.links.get(m.link!)!.thread = '12'
   // As if the computer were away: its idle timer stops it, and the core finds it so as it's back.
   w.box(id).state = 'paused'
   await w.machines.core.look(m.link!)

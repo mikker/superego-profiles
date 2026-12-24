@@ -167,6 +167,9 @@ export type Timing = {
   landingMs: number
   /** With no machines, how often what may have been left behind is looked for. */
   leftMs: number
+  /** A Box that can't be deleted yet: how often it's asked again, and how many times (within the core's 5 minutes). */
+  removeAgainMs: number
+  removeTries: number
   /** How long a snapshot may stay pending. */
   snapshotMs: number
   /** Nothing working this long, it sleeps: unset, the idle setting's minutes (a test's shorter). */
@@ -175,7 +178,7 @@ export type Timing = {
 export const TIMING: Timing = {
   tickMs: 30_000, graceMs: 10 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
   keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, expiryWarnMs: 3 * 24 * 3600_000, refreshMs: 2 * 24 * 3600_000, refreshAgainMs: 3600_000,
-  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000,
+  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000, removeAgainMs: 10_000, removeTries: 24,
 }
 
 export type Deps = {
@@ -658,15 +661,23 @@ export function createEngine(deps: Deps) {
     const boxes = new Map((await p.list({ [RECORD_LABEL]: rec.id })).map((b) => [b.id, b]))
     const known = await stands(rec, p)
     if (known) boxes.set(known.id, known)
-    for (const b of boxes.values()) {
-      await p.remove(b.id).catch(async (error) => {
-        // Not to be left running while it can't be deleted.
-        if ((await p.get(b.id).catch(() => null))?.state === 'running') await p.pause(b.id).catch((e) => console.error(`cloud-machines: stopping ${b.name}: ${message(e)}`))
-        throw error
-      })
-    }
+    for (const b of boxes.values()) await removeBox(p, b)
     const left = await p.list({ [RECORD_LABEL]: rec.id })
     if (left.length) throw new Error(`${p.name} still lists ${left.map((b) => b.name).join(', ')}`)
+  }
+
+  /**
+   * A Box deleted. Cubicle refuses to for some minutes after a template was saved from it (it's still storing that):
+   * asked again until it does, stopped meanwhile, as one that can't be deleted at all is.
+   */
+  async function removeBox(p: Provider, b: Pick<Box, 'id' | 'name'>) {
+    for (let tries = 1; ; tries++) {
+      try { return await p.remove(b.id) } catch (error) {
+        if ((await p.get(b.id).catch(() => null))?.state === 'running') await p.pause(b.id).catch((e) => console.error(`cloud-machines: stopping ${b.name}: ${message(e)}`))
+        if (!(error instanceof ProviderError) || error.status !== 409 || tries > t.removeTries) throw error
+        await sleep(t.removeAgainMs, undefined, { signal: deps.signal })
+      }
+    }
   }
 
   /** Its record, and all that's kept of it here, gone. */
@@ -1135,7 +1146,7 @@ export function createEngine(deps: Deps) {
   async function removeLeft(boxId: string) {
     const left = kept.left?.find((x) => x.box === boxId)
     if (!left) throw new RpcError('not_found', 'No such Box left behind')
-    await (await providerOf(left.provider)).remove(boxId)
+    await removeBox(await providerOf(left.provider), { id: left.box, name: left.name })
     kept.left = kept.left?.filter((x) => x.box !== boxId)
     await save()
   }
@@ -1400,7 +1411,7 @@ export function createEngine(deps: Deps) {
       if (!rec) {
         // None was ever written down, and nothing is made before one is: but what carries its label is its.
         const p = await providerOf(providerId).catch(() => undefined)
-        for (const b of await p?.list({ [RECORD_LABEL]: id }) ?? []) await p!.remove(b.id)
+        for (const b of await p?.list({ [RECORD_LABEL]: id }) ?? []) await removeBox(p!, b)
         return
       }
       await erase(rec)

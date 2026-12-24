@@ -51,6 +51,8 @@ export type FakeOptions = {
   /** How long a new Box takes to run, and a snapshot to complete (ms). */
   createMs?: number
   snapshotMs?: number
+  /** How long a complete snapshot is still being stored: until then its Box can't be deleted (ms; Cubicle: some minutes). */
+  uploadMs?: number
   /** How long a `wait: true` request waits before answering 202 (Cubicle: 60 s). */
   waitMs?: number
   /**
@@ -106,6 +108,8 @@ export async function fakeCubicle(options: FakeOptions) {
   const faults: Fault[] = []
   const lost: { route: Route; afterMs: number }[] = []
   const busy = new Set<string>()
+  /** Boxes with a snapshot still being stored. */
+  const uploading = new Map<string, string>()
   let failNextCreate: string | undefined
   const createMs = options.createMs ?? 0
   const snapshotMs = options.snapshotMs ?? 0
@@ -338,6 +342,8 @@ export async function fakeCubicle(options: FakeOptions) {
         return json(res, 200, boxJson(box))
       }
       if (req.method === 'DELETE') {
+        const storing = uploading.get(box.id)
+        if (storing) return fail(res, 409, 'conflict', `snapshot ${storing} is still uploading to durable storage; try again shortly`)
         const gone = losing('delete')
         if (gone) req.socket.destroy()
         stopCommands(box.id, 'Box deleted')
@@ -385,6 +391,10 @@ export async function fakeCubicle(options: FakeOptions) {
       const s: FakeSnapshot = { id, name: body?.name ?? 'snapshot', state: snapshotMs ? 'pending' : 'complete', size: box.size, box: box.id, dir, createdAt: now(), failure: null }
       snapshots.set(id, s)
       if (idem) keys.set(`snap:${idem}`, id)
+      if (options.uploadMs) {
+        uploading.set(box.id, s.name)
+        setTimeout(() => uploading.delete(box.id), snapshotMs + options.uploadMs)
+      }
       if (snapshotMs) {
         busy.add(box.id)
         setTimeout(() => { s.state = 'complete'; busy.delete(box.id) }, snapshotMs)

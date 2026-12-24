@@ -106,6 +106,24 @@ it('a start given up isn’t over while it can’t be known whether a Box was ma
   expect(w.engine().kept().machines).toEqual([])
 }, 30_000)
 
+it('given up while Cubicle still stores the template saved from it: stopped, and asked again until it can be deleted', async () => {
+  const w = await world({ uploadMs: 900 })
+  await ready(w)
+  const release = w.fake.hold('setup.sh')
+  const start = await w.start('p1')
+  const { job, cancel } = fakeJob(start.id)
+  const made = w.engine().prepare('cubicle', start, { size: 'small' }, job)
+  made.catch(() => {})
+  await w.daemon.until(() => [...w.fake.commands.values()].some((c) => c.argv[3] === 'setup.sh'), 'setup under way')
+  cancel()
+  release()
+  const given = w.engine().discard('cubicle', start.id)
+  await w.daemon.until(() => [...w.fake.boxes.values()][0]?.state === 'paused', 'stopped meanwhile')
+  await given
+  expect(w.fake.boxes.size).toBe(0)
+  expect(w.overview.value.templates).toHaveLength(1)
+}, 30_000)
+
 it('given up in the middle, it stops, and all of it goes: a lost answer to the delete is asked again', async () => {
   const w = await world()
   await ready(w)

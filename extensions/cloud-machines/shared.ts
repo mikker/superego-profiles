@@ -3,7 +3,7 @@
 import type { ExtensionAbout } from 'superego'
 
 export const about = {
-  name: 'cloud-machines', version: '0.1.0', api: '^5.96', title: 'Cloud machines', group: 'around',
+  name: 'cloud-machines', version: '0.2.0', api: '^5.96', title: 'Cloud machines', group: 'around',
   description: 'Cloud VMs as Superego machines, prepared for a project by its .agents/setup, asleep when nothing works there (Cubicle).',
 } satisfies ExtensionAbout
 

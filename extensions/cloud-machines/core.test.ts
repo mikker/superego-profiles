@@ -1,7 +1,7 @@
 // The whole of a thread on a VM with Superego's own core on both sides: home's daemon runs the extension as it is, over
-// real links (an `ssh` of the test's own, first on PATH), against the stand-in for Cubicle whose Box has a daemon of its
-// own. Started, answered there, put to sleep, written to and woken, archived: its branch here, the VM gone. Every ssh
-// is written down with how its Box stood: none may reach for one that's stopped, which would start it at Cubicle.
+// a real link, against the stand-in for Cubicle whose Box has a daemon of its
+// own. Started, answered there, put to sleep, written to and woken, archived: its branch here, the VM gone. Each time
+// it's reached for, how its Box stood is written down: never stopped, or Cubicle's gateway would start it.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,14 +10,12 @@ import type { ThreadInfo } from 'superego'
 import { testDaemon, type TestDaemon } from 'superego/testing'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine } from './engine.ts'
-import { fakeCubicle, type FakeBox } from './fake-cubicle.ts'
+import { fakeCubicle } from './fake-cubicle.ts'
 import { ACTIONS, KEY, LABEL } from './shared.ts'
 import { API_KEY, at, commit, git, repo } from './test-world.ts'
 
 const cleanups: (() => unknown)[] = []
-const path = process.env.PATH
 afterEach(async () => {
-  process.env.PATH = path
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -26,25 +24,8 @@ type Job = { id: string; token: string; state: string; title: string; detail?: s
 it('a thread starts on a VM, sleeps, is woken by what’s written to it, and is archived with its branch brought here', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cm-core-'))
   cleanups.push(() => rm(dir, { recursive: true, force: true }))
-  const socks = join(dir, 'boxes')
-  await mkdir(socks)
-  await writeFile(join(dir, 'ssh'), `#!${process.execPath}
-const fs = require('fs')
-const target = process.argv.find((a) => a.endsWith('@ssh.cubicle.test'))
-if (process.argv.includes('-O') || !target) process.exit(255)
-const box = '${socks}/' + target.split('@')[0]
-const state = fs.readFileSync(box + '.state', 'utf8')
-fs.appendFileSync('${dir}/ssh.log', state + '\\n')
-if (state !== 'running') process.exit(255)
-const s = require('net').connect(fs.readFileSync(fs.readFileSync(box, 'utf8') + '/test-socket', 'utf8'))
-process.stdin.pipe(s); s.pipe(process.stdout); s.on('close', () => process.exit(0)); s.on('error', () => process.exit(1))
-`, { mode: 0o755 })
-  process.env.PATH = `${dir}:${path}`
-  process.env.ELECTRON_RUN_AS_NODE = '1'
-
-  // One app at both ends, as a VM runs the Superego this computer does: only its own home may put it to rest.
-  const app = { appId: 'cmcore' }
   const daemons = new Map<string, TestDaemon>()
+  const reached: string[] = []
   const fake = await fakeCubicle({
     key: API_KEY,
     scripts: {
@@ -57,10 +38,9 @@ process.stdin.pipe(s); s.pipe(process.stdout); s.on('close', () => process.exit(
       },
       'install-superego.sh': () => 0,
       'activate.sh': async (box) => {
-        const daemon = await testDaemon({ ...app, model: 'echo' })
+        const daemon = await testDaemon({ model: 'echo' })
         daemons.set(box.id, daemon)
         cleanups.push(() => daemon.close())
-        await writeFile(join(socks, box.id), daemon.dataDir)
         return 0
       },
       'join.sh': async (box) => { await daemons.get(box.id)!.dispatch('project.join', JSON.parse(await readFile(join(box.home, '.superego-cloud', 'join.json'), 'utf8'))); return 0 },
@@ -68,17 +48,14 @@ process.stdin.pipe(s); s.pipe(process.stdout); s.on('close', () => process.exit(
     },
   })
   cleanups.push(() => fake.close())
-  // Pausing a Box ends its connections, as its state says; the shim reads it.
-  const follow = setInterval(() => { for (const b of fake.boxes.values() as Iterable<FakeBox>) void writeFile(join(socks, `${b.id}.state`), b.state) }, 5)
-  cleanups.push(() => clearInterval(follow))
-
   const superego = await repo({ 'package.json': '{}' })
   const farm = await repo({ 'README.md': '# farm' })
   let engine!: Engine
   const home = await testDaemon({
-    ...app, model: 'echo',
-    // It reaches machines at all once it's given one.
-    reaches: [{ label: 'other', daemon: await (async () => { const d = await testDaemon({ ...app, model: 'echo' }); cleanups.push(() => d.close()); return d })() }],
+    model: 'echo',
+    // As over ssh, to the Box at that address: each time it's reached for, how that Box stood.
+    owned: (target) => daemons.get(target.split('@')[0]!),
+    linked: (target) => { reached.push(fake.boxes.get(target.split('@')[0]!)?.state ?? 'gone') },
     extensions: [cloudMachinesExtension({
       superegoUrl: superego, cubicle: { base: fake.base, pollMs: 10, homeOf: fake.homeOf }, knownHosts: join(dir, 'known_hosts'),
       host: { gitUrl: (box, folder) => join(box.home, folder) }, timing: { tickMs: 100, pollMs: 20, idleMs: 60_000, graceMs: 0 },
@@ -142,6 +119,6 @@ process.stdin.pipe(s); s.pipe(process.stdout); s.on('close', () => process.exit(
   expect(JSON.stringify(archived)).toContain('feed-them is on this computer')
   expect(await entry()).toBeUndefined()
   // Not once reached for while it was stopped.
-  expect(new Set((await readFile(join(dir, 'ssh.log'), 'utf8')).trim().split('\n'))).toEqual(new Set(['running']))
+  expect(new Set(reached)).toEqual(new Set(['running']))
   expect(box.labels[LABEL]).toBeTruthy()
 }, 120_000)

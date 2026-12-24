@@ -92,6 +92,8 @@ it('warns before a sleeping Box with unlanded work is deleted by the provider', 
   const { id } = await w.create()
   const m = await w.until(id, (m) => m.shown === 'awake', 'awake')
   const box = [...w.fake.boxes.values()][0]!
+  // A thread's own (a kept one is started before it's deleted).
+  w.machines.links.get(m.link!)!.thread = '12'
   await git(join(box.home, 'dev', 'acme-app'), 'checkout', '-q', '-b', 'lane-work')
   await writeFile(join(box.home, 'dev', 'acme-app', 'new.txt'), 'x')
   await git(join(box.home, 'dev', 'acme-app'), 'add', '.')

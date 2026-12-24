@@ -1,58 +1,64 @@
 # Cloud machines extension for Superego
 
-Cloud VMs as ordinary Superego machines: made for a project (or none), prepared with the repository's own
-`.agents/setup` (Amp's convention, unmodified), asleep when nothing works there, woken when you want them. The only
-provider so far is [Cubicle](https://cubicle.sh): its HTTP API with your org API key for control, your own ssh key
-(registered with Cubicle) for the connection, as with any other machine.
+VMs to work on: one for a single thread, made where you start it (**New cloud VM**), or one you keep and use like any
+other machine. Each is prepared with the repository's own `.agents/setup` (Amp's convention, unmodified), sleeps when
+nothing works there, and wakes when you write to it. The only provider so far is [Cubicle](https://cubicle.sh): its HTTP
+API with your organization's key for control, your own ssh key (registered with Cubicle) for the connection.
+
+Superego runs the machines (it links to them, puts them to sleep, wakes, archives and deletes them, one thing at a time);
+this extension makes them and answers for them: how one stands, start it, stop it, bring home what it has, delete it.
 
 ## Setup
 
-- **Settings → Cloud machines**: a Cubicle org API key with write scope (kept in Superego's secret store), how many
-  minutes with nothing working before a machine sleeps (5), and which Superego a Box gets: the newest release, or with
-  **Superego from source** on, the `main` of your checkout (`~/dev/superego`). Either is pushed from this computer over
-  ssh, so nothing on the Box needs GitHub; the release is fetched here with your own git sign-in (`gh auth setup-git`)
-  and kept in `~/.superego/extensions/cloud-machines/superego.git`. A machine keeps the one it was made with.
-- Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a Box at `<box-id>@ssh.cubicle.sh`.
-  Superego connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
+- **Settings → Extensions & MCP → Cloud machines**: Cubicle's API key (an organization's, with write scope, kept in Superego's
+  secret store under the provider's name), how long nothing works before a machine sleeps (5 minutes), and which Superego
+  they get: the newest release, or with **Superego from source** on, the `main` of your checkout. Either is pushed from
+  this computer over ssh, so nothing there needs GitHub; the release is fetched here with your own git sign-in (`gh auth
+  setup-git`). It needs a Superego with `start-once` (a VM's too).
+- Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a VM at `<box-id>@ssh.cubicle.sh`. It
+  connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
   `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).
-  Before the first connection, the gateway's host key (from Cubicle's API) is added to `~/.ssh/known_hosts`; a
-  different key there already stops it, saying so, and is never replaced.
-- **A model sign-in on each machine.** A fresh machine has none: sign in there (Settings → Models & Providers, with
-  it selected). Its row says so until it has one.
-- Open **Cloud machines** at the foot of the sidebar.
+  The gateway's host key (from Cubicle's API) is added to `~/.ssh/known_hosts` before the first connection; a different
+  key there already stops it, saying so, and is never replaced.
+- **Models** come from a Cubicle environment's variables (`OPENROUTER_API_KEY`), which reach everything that runs there. The
+  first thread a project starts on a VM asks which environment its VMs get; after that it's in the project's settings,
+  with their size and whether a template is saved. No key of this computer's is ever copied.
+- **Copied to new cloud VMs** (Settings): your global instructions, skills, profiles and this computer's instructions, each off
+  until you turn it on. Plain files only: links aren't followed, and what looks like a credential by its name or its
+  contents stays here (the machine's log says which). They're copied after every template is saved, so none has them.
 
-## What it does
+## A thread's own VM
 
-- **New**: a project (or none), a name, a size, a Cubicle environment (its variables reach the Box's login shells,
-  commands and so the daemon; the choice is remembered per project), and whether to save a template after setup. The
-  steps are shown as they go: the Box (from the best template there is), claiming it, the basics, Superego, the
-  checkout pushed, `.agents/setup`, Superego's daemon started and added as a machine, the project joined there,
-  `.agents/resume`. A step that fails disables the machine (so Superego's reconnect can't start its Box again),
-  pauses the Box (nothing billed) and offers Retry (from that step, taking up the same Box) or Delete. Cubicle's
-  refusals say what to do (no room right now: Retry later; billing; plan limits).
-- **Environment**: its variables reach login shells and commands there, and Superego's daemon, which
-  reads its login shell's as it starts. A variable changed later reaches it once it's restarted.
-  Of its variables only the names are read here (Cubicle lists them without the values of those marked secret; the
-  value of one that isn't is dropped as it arrives).
-- **Labels**: every Box it makes carries `superego-cloud-machines=<this machine's id>`. It lists, sleeps, wakes, runs
-  commands in and deletes only those; a snapshot only if it's one of its own templates.
-- **Sleep**: Cubicle's idle timer is on (the setting). Cubicle doesn't count an agent's own work as activity, so while
-  a thread there works, a command run through Cubicle's API keeps the Box awake (`box/keep-awake.sh`: it ends once
-  nothing has worked there for 90s, and is started again if it reaches its 12-hour limit). Once nothing works, nothing
-  waits on you, no lane that finished has gone unread for less than 10 minutes, no lane's branch has waited less than
-  2 hours to be landed, and nobody is logged in there over ssh, the machine is disabled in Superego (so its reconnect
-  doesn't wake the Box) and the Box paused, its memory kept (Superego's terminals and processes there carry on after a
-  wake). A Box that slept on its own is disabled too, unless what it was last seen doing holds it up.
-- **Wake**: Wake, or opening a thread of the machine: the Box started, the machine enabled, `.agents/resume` run.
-- **Lanes**: Lead's lanes run there as on any machine, whichever computer's lead started them. One that finishes while
-  your computer sleeps is still there when it wakes: the machine is never disabled before a finished lane has been
-  seen by this daemon for a grace period, and it stays up while the lane's branch waits to be landed, for at most two
-  hours; then it sleeps, its row saying a branch waits (Wake it to land).
-- **Deletion**: Cubicle deletes a pay-as-you-go Box paused for 14 days. Started and paused again, it has 14 days
-  from then (checked live; pausing one that's paused changes nothing, and the date is said some seconds after a pause). A sleeping machine with unlanded branches or
-  uncommitted worktrees, or whose work wasn't checked before it slept, is warned about three days before. Delete says
-  what isn't landed (and as of when), and what works or waits on you there, before it goes.
-- **Cost**: each machine's cost so far, estimated from the time it was seen awake at Cubicle's rate for its size.
+- It gets the commit your folder was at as you started it, pushed or not, on a branch of the thread's own; uncommitted
+  changes stay here. The steps show in the thread; a failed one says its name and exit code, and Show log has the rest.
+- **Given up** (Cancel, Run on this computer), whatever was made for it goes. A create whose answer was lost is asked for again
+  under its key, which finds the VM there is; until that's known, the start isn't over.
+- **Archived**, what it has comes home first: every branch and tag, commits on no branch, the base and `main` too, into this
+  computer's checkout. What isn't committed is asked about (stashes too): commit it, or let it go. A name taken here by
+  other commits is asked about, never moved: a `main` with new commits there comes as `main-2`. Then everything there is
+  stopped and it's looked at once more; anything new starts it over. Only then is it deleted.
+- **What isn't brought home**: files git ignores (`node_modules`, `config/master.key`), repositories outside the project's, and
+  anything beyond the checkout. A repository inside the checkout, or a submodule with work of its own, is named as one
+  that can't be. Schedules on a VM don't run while it sleeps.
+
+## The Cloud machines page
+
+Every machine with how it stands and what it cost so far (estimated from the time it was awake), Sleep and Wake, its log,
+Run setup again; and the templates. **New…** makes one to keep, by a name of your choosing, for any thread; those can also
+have their Superego updated, and are deleted there, by the same road as an archive, for every project on them (branches
+with no checkout here are asked about).
+
+- **Sleep**: once nothing works there or waits on you, no lane that finished has gone unread for less than 10 minutes, no
+  lane's branch has waited less than 2 hours to be landed, and nobody is logged in over ssh. While a thread works, a
+  command run through Cubicle's API keeps it awake (`box/keep-awake.sh`): Cubicle doesn't count an agent's work. Its own
+  idle timer stays on, for when this computer is off.
+- **Deletion by Cubicle**: a machine asleep for 14 days is deleted there. A kept one is started and stopped again two days before
+  (that gives it 14 more: checked live), if this computer is on. A thread's is not: its row counts down, and one with
+  something to lose, or still starting or being archived, is warned about three days before.
+- **Left behind**: a VM with this extension's label that nothing here has a record of is stopped and listed, to be deleted.
+- **Labels**: every VM it makes carries `superego-cloud-machines=<this machine's id>`. It touches no other, nor a snapshot that
+  isn't one of its templates. A key for another organization doesn't see them, and that isn't taken for their being gone.
+- Machines made before Superego ran them are taken over as it starts, each only if its VM carries its label.
 
 ## Project bootstrap (`.agents/setup`, `.agents/resume`)
 
@@ -111,46 +117,35 @@ ran a Superego daemon, so it holds no machine's identity):
 
 ## Not yet
 
-- A copied data folder (a restored backup) gives two daemons the same id, records and templates, both acting on the
-  same Boxes.
-- Snapshots that are pending or failed count against the quota as Cubicle counts them; a rebuild may say there's no
-  room when one of them would have gone by itself.
-
-- A lane's worktree has none of what setup made that git ignores (`node_modules`, `config/master.key`): run
-  `.agents/setup` in it (it's safe to run again). A hook in Worktrees is the place to do that for every lane.
-- Agent tools: none; lanes on fresh per-lane machines are a later step.
-- `.amp/services.yaml`.
+- A copied data folder (a restored backup) gives two daemons the same id: each would see the other's VMs as left behind.
+- The first VM's models aren't known before it's up, only Default: an extension can't read this computer's catalogue.
+- Setup that leaves changed files in the checkout has them asked about as the thread is archived.
+- What a setup started that systemd runs is stopped for the last look only on machines made from this version on.
+- `.amp/services.yaml` isn't read. No agent tools: spending and deleting are yours.
 
 ## Tests
 
-Against a stand-in for Cubicle's API (`fake-cubicle.ts`, whose Boxes are folders here and whose commands run for real
-in them, but for installing packages and Superego), a stand-in for the machines list, and the Box-side scripts run in
-bash:
+Against a stand-in for Cubicle's API (`fake-cubicle.ts`: Boxes are folders here, whose commands run for real, but for
+installing packages and Superego; it loses answers, lands creates late and refuses as Cubicle does) and either a
+stand-in for Superego's half (`test-world.ts`) or the real one (`core.test.ts`, a daemon at each end):
 
 ```sh
 cd extensions/cloud-machines
-superego extension test "$PWD"
+superego extension test "$PWD" --timeout 200
 ```
 
-The Box's scripts are Debian's (setsid, `tail --pid`, GNU timeout, bash 4, systemd): their own tests
-(`scripts.test.ts`) run on Linux and are skipped elsewhere. Everything else runs on a Mac too: there the stand-in
-Boxes run portable stand-ins of the runners (`fake-runners.ts`: the same arguments, guard, exit codes and logs). To
-try that on Linux: `CM_AS_MAC=1 superego extension test "$PWD"` (stand-ins, setsid and timeout hidden from the Box's
-PATH, the scripts' tests skipped).
+Against an API newer than the installed Superego, with its checkout: from the checkout's folder, `SUPEREGO_HOME=/tmp/x node
+app/bin/superego.ts extension test <this folder>`.
 
-Against the real API (spends a few cents; deletes what it made):
+The VM's scripts are Debian's (setsid, `tail --pid`, GNU timeout, bash 4, systemd): their own tests (`scripts.test.ts`) run
+on Linux and are skipped elsewhere, where the stand-in Boxes run portable ones (`fake-runners.ts`); `CM_AS_MAC=1` tries
+that on Linux. `CM_LOOK=<dir>` has `ui.test.tsx` write its pages as HTML.
+
+Against the real API (a few cents; what they made is deleted at the end, and what couldn't be is named):
 
 ```sh
 CUBICLE_LIVE_KEY=cbk_… superego extension test "$PWD/cubicle.live.test.ts" --timeout 1200
-```
-
-And the whole of it, some 10 minutes: a machine made, its templates, an agent at work there, asleep, woken, deleted:
-
-```sh
+# A thread's whole life on a VM, some 8 minutes:
 CUBICLE_LIVE_KEY=cbk_… CM_SUPEREGO=~/dev/superego CM_ENVIRONMENT=<one with a model key> \
   superego extension test "$PWD/whole.live.test.ts" --timeout 2500
 ```
-
-Each check of the first prints its answers (`live: …`): what `/v1/me` and the environments list say, what a command gets (its
-environment, `XDG_RUNTIME_DIR`, whether `systemctl --user` works), whether a background process outlives
-its command, the setup runner, a snapshot and its clone, and whether an idle ssh session keeps a Box awake.

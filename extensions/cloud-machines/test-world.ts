@@ -172,9 +172,9 @@ export type World = Awaited<ReturnType<typeof world>>
 const worlds: { close(): Promise<void> }[] = []
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 
-export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number;  snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean; environments?: Record<string, Record<string, string>> } = {}) {
+export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number;  snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean; environments?: Record<string, Record<string, string>>; uploadMs?: number } = {}) {
   const fake = await fakeCubicle({
-    key: API_KEY, environments: options.environments ?? { app: { RAILS_MASTER_KEY: MASTER_KEY } }, createMs: options.createMs ?? 40, snapshotMs: options.snapshotMs ?? 40, waitMs: 10,
+    key: API_KEY, environments: options.environments ?? { app: { RAILS_MASTER_KEY: MASTER_KEY } }, createMs: options.createMs ?? 40, snapshotMs: options.snapshotMs ?? 40, waitMs: 10, ...(options.uploadMs ? { uploadMs: options.uploadMs } : {}),
     ...(options.maxSnapshots !== undefined ? { maxSnapshots: options.maxSnapshots } : {}),
     scripts: {
       // What sudo and the network would do there, done here as far as the rest needs it.
@@ -212,7 +212,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     superegoUrl: superegoRepo,
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
-    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
+    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     engine: (e) => { handle.engine = e },
     place: (spec) => { handle.place = spec },
   })

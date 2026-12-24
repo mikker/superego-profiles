@@ -13,7 +13,7 @@ and switched on or off in Settings → Extensions.
 | `image-compression` | Compresses images. |
 | `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
 | `firecrawl` | Web search, a page as Markdown and a site crawled, through [Firecrawl](https://firecrawl.dev). Its key in Settings → Models & Providers, or `FIRECRAWL_API_KEY`. |
-| `cloud-machines` | Cloud VMs ([Cubicle](https://cubicle.sh)) as Superego machines, prepared by a project's `.agents/setup`, asleep when idle: the Cloud machines page in the sidebar. Its key in Settings → Cloud machines. |
+| `cloud-machines` | Cloud VMs ([Cubicle](https://cubicle.sh)): one for a single thread, made where you start it, or kept as a machine like any; prepared by a project's `.agents/setup`, asleep when idle, its work brought home before it goes. Its key in Settings → Extensions & MCP. |
 | `gunk` | A self-hosted [Gunk](https://gunk.work) server: tools to publish, edit, share and watch items, and the `gunk` pane to browse them. Set the server and token in Settings → Gunk. |
 
 | Profile | What it is |
