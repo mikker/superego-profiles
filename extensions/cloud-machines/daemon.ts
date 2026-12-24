@@ -40,6 +40,8 @@ export type CloudOptions = {
   timing?: Partial<Timing>
   /** Told each place it offers (a test's way to ask it what the core would). */
   place?: (spec: PlaceSpec) => void
+  /** Called as its state is read (a test's way to have that fail). */
+  reading?: () => void
   /** Told the engine once it's made (a test's handle on it). */
   engine?: (engine: Engine) => void
 }
@@ -205,7 +207,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
 
   const engine = createEngine({
     provider, sizes: SIZES, extension: about.name, machineId: superego.machine.id, host, git: g,
-    file: { read: async () => ({ ...EMPTY, ...(await file.read() as unknown as Kept) }), save: (kept) => file.save(kept as unknown as Json) },
+    file: { read: async () => (options.reading?.(), { ...EMPTY, ...(await file.read() as unknown as Kept) }), save: (kept) => file.save(kept as unknown as Json) },
     logs: {
       reset: async (id, kind) => { await mkdir(logDir(id), { recursive: true }); await writeFile(logPath(id, kind), '') },
       append: async (id, kind, text) => { await mkdir(logDir(id), { recursive: true }); await appendFile(logPath(id, kind), text) },

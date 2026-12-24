@@ -151,6 +151,7 @@ it('asks before a template is rebuilt or deleted, and before what was left behin
   expect(ran(home).some((p) => p.id === ACTIONS.rebuild)).toBe(false)
   await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Rebuild')!)
   expect(ran(home)).toContainEqual({ id: ACTIONS.rebuild, params: { project: 'p1' } })
+  expect(rowOf('lost-one').querySelector('.cm-row__stands')?.textContent).toContain('Stopped · Cubicle')
   await press([...rowOf('lost-one').querySelectorAll('button')].find((b) => b.textContent === 'Delete…')!)
   await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Delete')!)
   expect(ran(home)).toContainEqual({ id: ACTIONS.removeLeft, params: { box: 'b-9' } })

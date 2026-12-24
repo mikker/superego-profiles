@@ -287,7 +287,7 @@ function LeftBehind({ machine, left }: { machine: MachineEntry; left: NonNullabl
           <li key={x.box} className="cm-row">
             <div className="cm-row__what">
               <span className="cm-row__name superego-selectable">{x.name}</span>
-              <span className="cm-row__stands">Stopped · {provider(x.provider)} · Made from here, by nothing here now</span>
+              <span className="cm-row__stands">{x.running ? 'Stopping' : 'Stopped'} · {provider(x.provider)} · Made from here, by nothing here now</span>
             </div>
             <div className="cm-row__actions"><Button onClick={() => setAsking(x)}>Delete…</Button></div>
           </li>

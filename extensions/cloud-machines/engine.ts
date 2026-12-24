@@ -102,6 +102,8 @@ export type Rec = {
   refreshedAt?: number
   /** Being put away, and not done: said before its Box would be deleted, whatever's on it. */
   leaving?: boolean
+  /** The core has had it (one it no longer has isn't one it's yet to get). */
+  had?: boolean
   /** The provider shows no such Box. */
   vanished?: boolean
   updating?: boolean
@@ -122,7 +124,7 @@ export type Rec = {
 export type Lane = { activeAt: number; seenAt: number; title?: string; branch?: string; unlanded?: boolean }
 
 /** A Box with this extension's label that no record here knows: stopped, and shown for the user to delete. */
-export type Left = { provider: string; box: string; name: string }
+export type Left = { provider: string; box: string; name: string; /** Not stopped yet, as last looked. */ running?: true }
 
 export type Kept = { version: 1; machines: Rec[]; templates: Template[]; left?: Left[]; /** The environment a machine last got, by provider. */ environments?: Record<string, string> }
 export const EMPTY: Kept = { version: 1, machines: [], templates: [] }
@@ -333,11 +335,49 @@ export function createEngine(deps: Deps) {
     return rec
   }
 
+  /**
+   * Do `work` for each record, each on its own and beside the others: the rule wherever they're gone through. One that
+   * throws has that said on its row, under `what`, until it no longer does; one that never answers holds up only itself,
+   * and isn't begun again meanwhile. Resolves once all are done.
+   */
+  const underway = new Set<string>()
+  async function each(what: string, words: string, records: readonly Rec[], work: (rec: Rec) => unknown) {
+    await Promise.all(records.map(async (rec) => {
+      const key = `${what}:${rec.id}`
+      if (underway.has(key)) return
+      underway.add(key)
+      try {
+        await work(rec)
+        if (find(rec.id)?.warnings[what]) await change(rec.id, (r) => { delete r.warnings[what] })
+      } catch (error) {
+        if (!deps.signal.aborted) await say(rec.id, what, `${words}: ${plain(error)}`)
+      } finally { underway.delete(key) }
+    }))
+  }
+  /** Something wrong with one machine, on its row and in the console; that it can't be written down is no failure of its own. */
+  async function say(id: string, what: string, words: string) {
+    const rec = find(id)
+    if (!rec || rec.warnings[what] === words) return
+    console.error(`cloud-machines: ${rec.name}: ${words}`)
+    await change(id, (r) => { r.warnings[what] = words }).catch((error) => console.error(`cloud-machines: writing that down: ${message(error)}`))
+  }
+  /** Work on one machine that nobody waits for: after what's under way with it, and never thrown to no one. */
+  function later(id: string, words: string, work: () => Promise<unknown>) {
+    void exclusive(id, work).then(
+      () => { if (find(id)?.warnings.later) return change(id, (r) => { delete r.warnings.later }) },
+      (error) => { if (!deps.signal.aborted) return say(id, 'later', `${words}: ${plain(error)}`) },
+    ).catch((error) => console.error(`cloud-machines: ${message(error)}`))
+  }
+
   let publishing = false
   function publish() {
     if (publishing) return
     publishing = true
-    queueMicrotask(() => { publishing = false; if (!deps.signal.aborted) deps.publish(overview()) })
+    queueMicrotask(() => {
+      publishing = false
+      if (deps.signal.aborted) return
+      try { deps.publish(overview()) } catch (error) { console.error(`cloud-machines: showing the machines: ${message(error)}`) }
+    })
   }
   async function save() {
     publish()
@@ -354,7 +394,8 @@ export function createEngine(deps: Deps) {
   function exclusive<T>(id: string, work: () => Promise<T>): Promise<T> {
     const before = locks.get(id) ?? Promise.resolve()
     const now = before.catch(() => {}).then(work)
-    locks.set(id, now.catch(() => {}))
+    const over: Promise<unknown> = now.catch(() => {}).then(() => { if (locks.get(id) === over) locks.delete(id) })
+    locks.set(id, over)
     return now
   }
 
@@ -694,8 +735,8 @@ export function createEngine(deps: Deps) {
   async function drop(id: string) {
     unwatch(id)
     kept.machines = kept.machines.filter((m) => m.id !== id)
-    await deps.logs.drop(id)
     await save()
+    await deps.logs.drop(id).catch((error) => console.error(`cloud-machines: removing its logs: ${message(error)}`))
   }
 
   const box = (rec: Rec) => ({ target: rec.target!, home: rec.home! })
@@ -909,14 +950,16 @@ export function createEngine(deps: Deps) {
   // ---------------------------------------------------------------- awake and asleep
 
   function watch(rec: Rec) {
-    if (!rec.link || watches.has(rec.id) || rec.purpose !== 'machine') return
+    // One the core hasn't got can't be: what became of it is found by looking (`missed`).
+    if (!rec.link || watches.has(rec.id) || rec.purpose !== 'machine' || !entryOf(rec)) return
     watches.set(rec.id, deps.host.watch(rec.link, (threads) => {
       heard(rec.id, threads).catch((error) => console.error(`cloud-machines: hearing ${rec.name}'s threads: ${message(error)}`))
     }))
   }
   function unwatch(id: string) {
-    watches.get(id)?.()
+    const stop = watches.get(id)
     watches.delete(id)
+    try { stop?.() } catch (error) { console.error(`cloud-machines: ending a watch: ${message(error)}`) }
     seen.delete(id)
   }
 
@@ -1052,12 +1095,15 @@ export function createEngine(deps: Deps) {
     const now = Date.now()
     const span = Math.min(now - lastTick, t.tickMs * 2)
     lastTick = now
+    if (!await load()) return
     if (deps.host.lacking()) return
-    if (!owning) await own()
+    await own()
     // With no machine there's only what may have been left behind: looked for now and then.
     if (!kept.machines.length && !kept.left?.length && now - lookedAt < t.leftMs) return
     lookedAt = now
-    for (const id of Object.keys(PROVIDER_NAMES)) await lookAt(id, span)
+    await each('watching', 'What its threads do can’t be followed', kept.machines.filter((rec) => rec.phase === 'ready' && owning), (rec) => watch(rec))
+    await Promise.all(Object.keys(PROVIDER_NAMES).map((id) => lookAt(id, span)))
+    await each('provider', 'It can’t be looked at', kept.machines.filter((rec) => !(rec.provider in PROVIDER_NAMES)), (rec) => providerOf(rec.provider))
   }
 
   async function lookAt(id: string, span: number) {
@@ -1075,67 +1121,86 @@ export function createEngine(deps: Deps) {
       publish()
       return
     }
-    await leftBehind(p, [...boxes.values()])
     // Listed by this key: whose they are, for a machine made before that was written down.
     const account = await p.account().catch(() => undefined)
-    for (const rec of kept.machines.filter((m) => m.provider === id)) {
-      await reconcile(rec, p, boxes)
-      if (!rec.boxId || rec.phase === 'deleting') continue
-      const b = boxes.get(rec.boxId)
-      if (!b) {
-        if (rec.phase !== 'ready') continue
-        const there = await stands(rec, p).catch(() => undefined)
-        if (there === undefined) continue
-        // Gone: the core finds out as it asks how it stands, and takes it off its list; then it's forgotten here too.
-        if (!there && !entryOf(rec)) { await drop(rec.id); continue }
-        const words = there
-          ? `${nameOf(rec)}'s Box no longer carries cloud-machines' label: left alone`
-          : `${nameOf(rec)}'s Box is gone (deleted at ${p.name})`
-        if (rec.warnings.gone === words) continue
-        await change(rec.id, (r) => { r.warnings.gone = words; if (!there) r.vanished = true })
-        deps.problem(words)
-        continue
+    await Promise.all([
+      leftBehind(p, [...boxes.values()]).catch((error) => console.error(`cloud-machines: what was left behind: ${message(error)}`)),
+      each('looking', 'Looking at how it stands failed', kept.machines.filter((m) => m.provider === id), (rec) => lookAtOne(rec, p, boxes, account, span)),
+    ])
+  }
+
+  /** How many looks in a row found the core without a machine it had, its Box there all the same. */
+  const missing = new Map<string, number>()
+
+  /** One machine, against what its provider lists: `boxes`, by id. */
+  async function lookAtOne(rec: Rec, p: Provider, boxes: Map<string, Box>, account: string | undefined, span: number) {
+    const now = Date.now()
+    await reconcile(rec, p, boxes)
+    if (!rec.boxId || rec.phase === 'deleting') return
+    const b = boxes.get(rec.boxId)
+    if (!b) {
+      if (rec.phase !== 'ready') return
+      const there = await stands(rec, p).catch(() => undefined)
+      if (there === undefined) return
+      // Gone: the core finds out as it asks how it stands, and takes it off its list; then it's forgotten here too.
+      if (!there && !entryOf(rec)) return drop(rec.id)
+      const words = there
+        ? `${nameOf(rec)}'s Box no longer carries cloud-machines' label: left alone`
+        : `${nameOf(rec)}'s Box is gone (deleted at ${p.name})`
+      if (rec.warnings.gone === words) return
+      await change(rec.id, (r) => { r.warnings.gone = words; if (!there) r.vanished = true })
+      deps.problem(words)
+      return
+    }
+    await change(rec.id, (r) => {
+      // It stopped by itself: what it had then wasn't read.
+      if (b.state === 'asleep' && stateOf(rec.id) === 'asleep') r.sleptAt ??= now
+      if (b.state === 'running') r.cost.seconds += span / 1000
+      r.expiresAt = b.expiresAt
+      r.boxState = b.state
+      r.account ??= account
+      delete r.warnings.gone
+      if (b.state === 'failed') r.warnings.boxfailed = `The Box failed${b.failure ? `: ${b.failure}` : ''}`
+      else delete r.warnings.boxfailed
+    })
+    if (rec.phase !== 'ready') return
+    if (isOwned(rec)) { missing.delete(rec.id); if (!rec.had) await change(rec.id, (r) => { r.had = true }) }
+    // The core had it and hasn't now, though its Box is there: nobody's any more, so it's left behind, stopped and shown
+    // as one. Not at the first look: it may be being added again.
+    else if (owning && rec.had && !entryOf(rec) && !locks.get(rec.id)) {
+      missing.set(rec.id, (missing.get(rec.id) ?? 0) + 1)
+      if (missing.get(rec.id)! < 3) return
+      missing.delete(rec.id)
+      console.error(`cloud-machines: Superego no longer has ${rec.name}: its Box is left behind`)
+      return drop(rec.id)
+    }
+    // Keep-awake: ended, it's let go; ended at its limit while work goes on, started again.
+    const ka = rec.commands['keep-awake']
+    if (ka) {
+      const c = await p.command(rec.boxId, ka).catch(() => null)
+      if (!c || ended(c.state)) {
+        await change(rec.id, (r) => { delete r.commands['keep-awake']; r.keptAwake = (r.keptAwake ?? 0) + 1 })
+        if (stateOf(rec.id) === 'connected' && seen.get(rec.id)?.threads?.some((x) => x.status.state === 'working')) await keepAwake(rec.id)
       }
-      await change(rec.id, (r) => {
-        // It stopped by itself: what it had then wasn't read.
-        if (b.state === 'asleep' && stateOf(rec.id) === 'asleep') r.sleptAt ??= now
-        if (b.state === 'running') r.cost.seconds += span / 1000
-        r.expiresAt = b.expiresAt
-        r.boxState = b.state
-        r.account ??= account
-        delete r.warnings.gone
-        if (b.state === 'failed') r.warnings.boxfailed = `The Box failed${b.failure ? `: ${b.failure}` : ''}`
-        else delete r.warnings.boxfailed
+    }
+    if (rec.resumeCheckAt && now >= rec.resumeCheckAt && b.state === 'running') {
+      const ran = await exec(rec, scriptArgv('resume.sh', dirOf(rec), 'check'), { env: { SUPEREGO_CLOUD_BOX: rec.boxId } }).catch(() => null)
+      if (ran) await heardResume(rec, ran.stdout)
+    }
+    // Lanes whose branch waited to be landed: looked at again, at most each minute.
+    if (b.state === 'running' && Object.values(rec.lanes).some((l) => l.unlanded) && now - (laneLooks.get(rec.id) ?? 0) > 60_000) {
+      laneLooks.set(rec.id, now)
+      await checkLanes(rec.id, (l) => Boolean(l.unlanded))
+    }
+    await keepOn(rec)
+    await warnExpiry(rec)
+    if (!isOwned(rec) || stateOf(rec.id) !== 'connected') return
+    const last = seen.get(rec.id)
+    if (b.state === 'running' && last?.reachable && last.threads && now - rec.lastBusyAt >= (t.idleMs ?? deps.idleSeconds() * 1000)) {
+      await sleepNow(rec.id, 'idle').catch(async (error) => {
+        console.error(`cloud-machines: letting ${rec.name} sleep: ${message(error)}`)
+        await change(rec.id, (r) => { r.warnings.sleep = `Couldn't let it sleep: ${plain(error)}` })
       })
-      if (rec.phase !== 'ready') continue
-      // Keep-awake: ended, it's let go; ended at its limit while work goes on, started again.
-      const ka = rec.commands['keep-awake']
-      if (ka) {
-        const c = await p.command(rec.boxId, ka).catch(() => null)
-        if (!c || ended(c.state)) {
-          await change(rec.id, (r) => { delete r.commands['keep-awake']; r.keptAwake = (r.keptAwake ?? 0) + 1 })
-          if (stateOf(rec.id) === 'connected' && seen.get(rec.id)?.threads?.some((x) => x.status.state === 'working')) await keepAwake(rec.id)
-        }
-      }
-      if (rec.resumeCheckAt && now >= rec.resumeCheckAt && b.state === 'running') {
-        const ran = await exec(rec, scriptArgv('resume.sh', dirOf(rec), 'check'), { env: { SUPEREGO_CLOUD_BOX: rec.boxId } }).catch(() => null)
-        if (ran) await heardResume(rec, ran.stdout)
-      }
-      // Lanes whose branch waited to be landed: looked at again, at most each minute.
-      if (b.state === 'running' && Object.values(rec.lanes).some((l) => l.unlanded) && now - (laneLooks.get(rec.id) ?? 0) > 60_000) {
-        laneLooks.set(rec.id, now)
-        await checkLanes(rec.id, (l) => Boolean(l.unlanded))
-      }
-      await keepOn(rec)
-      await warnExpiry(rec)
-      if (!isOwned(rec) || stateOf(rec.id) !== 'connected') continue
-      const last = seen.get(rec.id)
-      if (b.state === 'running' && last?.reachable && last.threads && now - rec.lastBusyAt >= (t.idleMs ?? deps.idleSeconds() * 1000)) {
-        await sleepNow(rec.id, 'idle').catch(async (error) => {
-          console.error(`cloud-machines: letting ${rec.name} sleep: ${message(error)}`)
-          await change(rec.id, (r) => { r.warnings.sleep = `Couldn't let it sleep: ${plain(error)}` })
-        })
-      }
     }
   }
 
@@ -1170,10 +1235,13 @@ export function createEngine(deps: Deps) {
     const left = (kept.left ?? []).filter((x) => x.provider !== p.id)
     for (const b of boxes) {
       if (b.state === 'deleting' || kept.machines.some((m) => m.boxId === b.id || m.id === b.labels[RECORD_LABEL])) continue
-      left.push({ provider: p.id, box: b.id, name: b.name })
+      left.push({ provider: p.id, box: b.id, name: b.name, ...(b.state === 'running' ? { running: true as const } : {}) })
       if (b.state !== 'running') continue
+      if (stopping.has(b.id)) continue
+      stopping.add(b.id)
       console.error(`cloud-machines: ${b.name} is a Box nothing here has a record of: stopping it`)
-      await p.pause(b.id).catch((error) => console.error(`cloud-machines: stopping ${b.name}: ${message(error)}`))
+      // Beside the rest: one that takes its time holds up no other.
+      void p.pause(b.id).catch((error) => console.error(`cloud-machines: stopping ${b.name}: ${message(error)}`)).finally(() => stopping.delete(b.id))
     }
     if (JSON.stringify(left) === JSON.stringify(kept.left ?? [])) return
     kept.left = left
@@ -1374,35 +1442,49 @@ export function createEngine(deps: Deps) {
 
   /**
    * Say how these machines are run, once; with those added before there was a way to say so, each checked first: its
-   * line is the one written down, and its Box carries this extension's label and its record's. While that can't be
-   * checked (Cubicle doesn't answer, there's no key), nothing is said, and it's tried again: it can be said only once.
+   * line is the one written down, and its Box carries this extension's label and its record's. While the provider can't
+   * be asked at all (it doesn't answer, there's no key) that's waited for: it can be said only once. One that can't be
+   * checked while the others can waits for no one: it's left out, saying why, and tried again as Superego next starts.
    */
-  async function own() {
-    if (owning) return
-    const claim: { id: string; target: string; kind: MachineKind }[] = []
-    try {
-      for (const rec of kept.machines) {
-        const entry = entryOf(rec)
-        if (!entry || entry.owner || !rec.target) continue
-        const p = await providerOf(rec.provider)
-        // Whose account it's in known, a key for another is waited out, not taken for its being gone.
-        const b = rec.account ? await stands(rec, p) : rec.boxId ? await p.get(rec.boxId) : null
-        if (b?.labels[LABEL] === deps.machineId && b.labels[RECORD_LABEL] === rec.id) claim.push({ id: entry.id, target: rec.target, kind: kindOf(rec) })
-        else {
-          const why = `${nameOf(rec)} isn't taken over: ${b ? 'its Box doesn’t carry its label' : `${p.name} has no such Box`}`
-          console.error(`cloud-machines: ${why}`)
-          await change(rec.id, (r) => { r.warnings.claim = why; if (!b) r.vanished = true })
-        }
-      }
-    } catch (error) {
+  let taking: Promise<void> | undefined
+  const own = () => owning ? Promise.resolve() : taking ??= takeOver().finally(() => { taking = undefined })
+  async function takeOver() {
+    const before = kept.machines.filter((rec) => { const entry = entryOf(rec); return entry && !entry.owner && rec.target && rec.provider in PROVIDER_NAMES })
+    const wait = (error: unknown) => {
       const why = `The machines you have aren't taken over yet: ${plain(error)}`
       if (notOwning !== why) { notOwning = why; console.error(`cloud-machines: ${why}`); publish() }
-      return
+    }
+    const claim: { id: string; target: string; kind: MachineKind }[] = []
+    try {
+      for (const id of new Set(before.map((rec) => rec.provider))) {
+        const p = await providerOf(id)
+        const boxes = new Map((await p.list({})).map((b) => [b.id, b]))
+        await Promise.all(before.filter((rec) => rec.provider === id).map(async (rec) => {
+          const link = entryOf(rec)?.id
+          if (link && rec.boxId && boxes.get(rec.boxId)?.labels[RECORD_LABEL] === rec.id) { claim.push({ id: link, target: rec.target!, kind: kindOf(rec) }); return }
+          // Not one that carries its labels: what there is of it, if that can be said.
+          let why = `${p.name} has no such Box`
+          let there: Box | null | undefined = null
+          try {
+            // Whose account it's in known, a key for another one isn't taken for its being gone.
+            there = rec.account ? await stands(rec, p) : rec.boxId ? await p.get(rec.boxId) : null
+            if (there) why = 'its Box doesn’t carry its label'
+          } catch (error) { there = undefined; why = `${plain(error)}. It's tried again as Superego next starts` }
+          await say(rec.id, 'claim', `${nameOf(rec)} isn't taken over: ${why}`)
+          if (there === null) rec.vanished = true
+        }))
+      }
+    } catch (error) { return wait(error) }
+    // In the order they were made, however soon each was checked.
+    claim.sort((a, b) => kept.machines.findIndex((m) => m.link === a.id) - kept.machines.findIndex((m) => m.link === b.id))
+    try { deps.host.own(owner, claim) } catch (error) {
+      // Said once already, by a try that failed after: it's as said.
+      if (!/already says how/.test(message(error))) return wait(error)
+      console.error(`cloud-machines: saying how its machines are run: ${message(error)}`)
     }
     owning = true
-    deps.host.own(owner, claim)
-    deps.owned()
-    for (const rec of kept.machines) if (rec.phase === 'ready') watch(rec)
+    try { deps.owned() } catch (error) { deps.problem(`offering New cloud VM: ${message(error)}`) }
+    await each('watching', 'What its threads do can’t be followed', kept.machines.filter((rec) => rec.phase === 'ready'), (rec) => watch(rec))
     publish()
   }
 
@@ -1491,7 +1573,7 @@ export function createEngine(deps: Deps) {
   function overview(): Omit<Overview, 'configured'> {
     const said = deps.host.lacking() ?? (!owning && kept.machines.some((m) => m.link) ? notOwning : problem)
     const rate = (size: string) => deps.sizes.find((s) => s.id === size)?.dollarsPerHour ?? 0
-    const machines: MachineView[] = kept.machines.map((rec) => ({
+    const viewOf = (rec: Rec): MachineView => ({
       id: rec.id, name: nameOf(rec), shown: shownOf(rec), size: rec.size,
       ...(rec.project ? { project: { ...(rec.project.id ? { id: rec.project.id } : {}), name: rec.project.name } } : {}),
       ...(rec.environment ? { environment: rec.environment } : {}),
@@ -1509,7 +1591,14 @@ export function createEngine(deps: Deps) {
       // What Retry does: the step that failed again, or (a machine whose Box failed or couldn't start) a wake.
       ...(rec.phase === 'failed' && !rec.start ? { retry: 'create' as const } : rec.phase === 'ready' && rec.boxState === 'failed' ? { retry: 'wake' as const } : {}),
       workFresh: workFresh(rec),
-    }))
+    })
+    // One that can't be shown as it stands is there all the same, saying so.
+    const machines = kept.machines.map((rec): MachineView => {
+      try { return viewOf(rec) } catch (error) {
+        console.error(`cloud-machines: showing ${rec.id}: ${message(error)}`)
+        return { id: rec.id, name: String(rec.name), shown: 'unknown', size: String(rec.size), steps: [], provider: String(rec.provider), cost: 0, warnings: [`Its record can't be read: ${message(error)}`] }
+      }
+    })
     return {
       machines,
       templates: kept.templates.map((x) => ({
@@ -1547,7 +1636,7 @@ export function createEngine(deps: Deps) {
       id, name, provider, size: input.size, purpose, saveTemplate: Boolean(input.saveTemplate),
       ...(input.environment ? { environment: input.environment } : {}), ...(project ? { project } : {}), ...(given ? { given } : {}),
     })
-    void exclusive(id, () => pipeline(id))
+    later(id, 'Making it stopped', () => pipeline(id))
     return { id, name }
   }
 
@@ -1578,7 +1667,7 @@ export function createEngine(deps: Deps) {
     if (rec.phase !== 'failed') throw new RpcError('not_failed', `${nameOf(rec)} hasn't failed`)
     if (rec.start) throw new RpcError('a_start', 'Try again in its thread')
     await again(id)
-    void exclusive(id, () => pipeline(id))
+    later(id, 'Making it stopped', () => pipeline(id))
     return { id }
   }
 
@@ -1612,7 +1701,7 @@ export function createEngine(deps: Deps) {
     const source = await deps.superegoSource()
     if (source.commit === rec.superego) return { id, name: source.name, current: true }
     await change(id, (r) => { r.updating = true; delete r.warnings.update })
-    void exclusive(id, async () => {
+    later(id, 'Updating its Superego stopped', async () => {
       try {
         await push(deps.git, source.dir, deps.host.gitUrl(box(rec), SUPEREGO_DIR), source.commit, 'refs/heads/main')
         const c = await long(find(id)!, `update-${rec.updates ?? 0}`, scriptArgv('update-superego.sh'), { timeoutSeconds: 30 * 60, kind: 'superego', signal: deps.signal })
@@ -1629,6 +1718,15 @@ export function createEngine(deps: Deps) {
     return { id, name: source.name, current: false }
   }
 
+  /** Its setup run (or followed) on it as it is; one that couldn't be is said, and isn't running any more. */
+  async function setupAgain(id: string) {
+    try { await runSetup(find(id)!, deps.signal, false) } catch (error) {
+      if (deps.signal.aborted) return
+      console.error(`cloud-machines: setup: ${message(error)}`)
+      await change(id, (r) => { r.setup = { state: 'failed', at: Date.now(), code: null }; r.warnings.setup = `Setup didn't run: ${message(error)}` })
+    }
+  }
+
   async function rerunSetup(id: string) {
     const rec = must(id)
     if (!rec.project) throw new RpcError('no_project', `${nameOf(rec)} has no project to set up`)
@@ -1638,12 +1736,7 @@ export function createEngine(deps: Deps) {
     if (!b) throw new RpcError('gone', `${rec.name}'s Box is gone`)
     if (b.labels[LABEL] !== deps.machineId) throw new RpcError('not_ours', `${b.name} isn't a Box this machine's cloud-machines made: left alone`)
     if (stateOf(id) !== 'connected') throw new RpcError('asleep', `${nameOf(rec)} isn't up: wake it first`)
-    void exclusive(id, async () => {
-      try { await runSetup(find(id)!, deps.signal, false) } catch (error) {
-        if (deps.signal.aborted) return
-        await change(id, (r) => { r.setup = { state: 'failed', at: Date.now(), code: null }; r.warnings.setup = `Setup didn't run: ${message(error)}` })
-      }
-    })
+    later(id, 'Running its setup stopped', () => setupAgain(id))
     return { id }
   }
 
@@ -1653,53 +1746,77 @@ export function createEngine(deps: Deps) {
     return create({ size: 'small', ...(projectId ? { project: projectId } : {}), ...(choice.environment ? { environment: choice.environment } : {}), saveTemplate: true, purpose: 'template' })
   }
 
-  async function start() {
-    const read = await deps.file.read()
-    kept = {
-      ...read,
-      machines: read.machines.map((m) => ({ ...m, provider: m.provider ?? 'cubicle' })),
-      templates: read.templates.map((x) => ({ ...x, provider: x.provider ?? 'cubicle' })),
+  /** A record as this version has them, whatever it's missing: nothing after asks whether a part of it is there. */
+  function whole(from: Rec): Rec {
+    const { next, ...rec } = from as Rec & { next?: number }
+    return {
+      ...rec,
+      id: rec.id, name: rec.name ?? rec.id, size: rec.size ?? 'small', purpose: rec.purpose ?? 'machine', provider: rec.provider ?? 'cubicle', phase: rec.phase ?? 'ready',
+      step: rec.step ?? STEPS_BEFORE[next ?? STEPS_BEFORE.length] ?? 'end',
+      steps: rec.steps ?? [], warnings: rec.warnings ?? {}, commands: rec.commands ?? {}, lanes: rec.lanes ?? {}, cost: rec.cost ?? { seconds: 0 },
+      attempt: rec.attempt ?? 0, createdAt: rec.createdAt ?? 0, lastBusyAt: rec.lastBusyAt ?? 0, saveTemplate: rec.saveTemplate ?? false,
     }
-    for (const rec of kept.machines) {
-      const { next, ...old } = rec as Rec & { next?: number }
-      if (!old.step) rec.step = STEPS_BEFORE[next ?? STEPS_BEFORE.length] ?? 'end'
-      delete (rec as { next?: number }).next
-      if (rec.phase === 'ready' || !rec.project || rec.given) continue
+  }
+
+  /**
+   * Its state, read once: until it is, nothing here knows which machines there are, so nothing is looked at (each would
+   * be taken for left behind) and nothing is written. False: not yet, said; it's read again at the next look.
+   */
+  async function load() {
+    if (started) return true
+    try {
+      const read = await deps.file.read()
+      if (started) return true
+      kept = {
+        ...read,
+        machines: read.machines.filter((m) => m && typeof m === 'object' && typeof m.id === 'string').map(whole),
+        templates: read.templates.filter((x) => x && typeof x === 'object' && typeof x.snapshot === 'string').map((x) => ({ ...x, provider: x.provider ?? 'cubicle' })),
+      }
+      started = true
+      problem = undefined
+    } catch (error) {
+      const why = `Its machines can't be read: ${message(error)}`
+      if (problem !== why) { problem = why; console.error(`cloud-machines: ${why}`); publish() }
+      return false
+    }
+    await each('taking-up', 'It wasn’t taken up from where it was', kept.machines, async (rec) => {
+      // Cut short by the daemon stopping: the command goes on there, and says no more here.
+      if (rec.updating) { delete rec.updating; rec.warnings.update = 'Superego’s update was cut short here: update it again' }
+      if (rec.phase === 'ready' || !rec.project || rec.given) return
       // What it was given, if it was already; else what the folder has now.
       const head = rec.checkout ? { commit: rec.checkout, branch: rec.branch } : await headOf(deps.git, rec.project.source).catch(() => undefined)
       if (head) rec.given = { commit: head.commit, base: head.branch ?? 'main' }
-    }
-    // Cut short by the daemon stopping: the command goes on there, and says no more here.
-    for (const rec of kept.machines) if (rec.updating) { delete rec.updating; rec.warnings.update = 'Superego’s update was cut short here: update it again' }
-    started = true
-    if (!deps.host.lacking()) await own()
-    for (const rec of kept.machines) {
-      // A start's is taken up as the core asks for it again, or given up as it says so.
-      if (rec.start && rec.phase !== 'ready') continue
-      if (rec.phase === 'creating') void exclusive(rec.id, () => pipeline(rec.id))
-      else if (rec.phase === 'deleting') void exclusive(rec.id, () => erase(rec)).catch((error) => console.error(`cloud-machines: deleting ${rec.name}: ${message(error)}`))
-      else if (rec.phase === 'ready') {
-        watch(rec)
-        if (rec.setup?.state === 'running' && !rec.setup.inCreation) {
-          void exclusive(rec.id, async () => { await runSetup(rec, deps.signal, false).catch(() => {}) })
-        }
-      }
-    }
+    })
+    for (const rec of kept.machines) takeUp(rec)
     publish()
-    const timer = setInterval(() => { void tick().catch((error) => console.error(`cloud-machines: ${message(error)}`)) }, t.tickMs)
+    return true
+  }
+
+  /** What was under way with one as the daemon stopped goes on. */
+  function takeUp(rec: Rec) {
+    // A start's is taken up as the core asks for it again, or given up as it says so.
+    if (rec.start && rec.phase !== 'ready') return
+    if (rec.phase === 'creating') later(rec.id, 'Making it stopped', () => pipeline(rec.id))
+    else if (rec.phase === 'deleting') later(rec.id, 'Deleting it stopped', () => erase(rec).catch((error) => console.error(`cloud-machines: deleting ${rec.name}: ${message(error)}`)))
+    else if (rec.phase === 'ready' && rec.setup?.state === 'running' && !rec.setup.inCreation) later(rec.id, 'Following its setup stopped', () => setupAgain(rec.id))
+  }
+
+  /** Looks now, and again and again, whatever becomes of any one: the next look is never waited for by the last. */
+  async function start() {
+    const again = () => tick().catch((error) => console.error(`cloud-machines: ${message(error)}`))
+    const timer = setInterval(() => { void again() }, t.tickMs)
     timer.unref?.()
     deps.signal.addEventListener('abort', () => {
       clearInterval(timer)
-      for (const stop of watches.values()) stop()
-      watches.clear()
+      for (const id of [...watches.keys()]) unwatch(id)
     }, { once: true })
+    await again()
   }
 
   async function applyIdle() {
     for (const rec of kept.machines) {
       if (!rec.boxId || rec.phase === 'deleting') continue
-      const p = await providerOf(rec.provider)
-      await p.setIdle(rec.boxId, deps.idleSeconds()).catch((error) => console.error(`cloud-machines: idle timer of ${rec.name}: ${message(error)}`))
+      await providerOf(rec.provider).then((p) => p.setIdle(rec.boxId!, deps.idleSeconds())).catch((error) => console.error(`cloud-machines: idle timer of ${rec.name}: ${message(error)}`))
     }
   }
 

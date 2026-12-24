@@ -2,7 +2,7 @@
 // (their registered key; the provider's API key never goes near it). Nothing here runs a project's code.
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,6 +17,8 @@ export type Git = {
 export const git: Git = {
   run(cwd, args, options = {}) {
     return new Promise((resolve, reject) => {
+      // Else it's git itself that's said to be missing.
+      if (!existsSync(cwd)) return reject(new Error(`the folder ${cwd} isn't there any more`))
       const group = spawnGroup('git', args, {
         cwd, stdio: ['ignore', 'pipe', 'pipe'],
         env: {

@@ -103,7 +103,7 @@ export type MachineView = {
 
 export type TemplateView = { snapshot: string; provider: string; kind: 'base' | 'project'; project?: string; projectName?: string; size: string; createdAt: number; state: string }
 
-export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[]; left?: { provider: string; box: string; name: string }[] }
+export type Overview = { configured: boolean; problem?: string; machines: MachineView[]; templates: TemplateView[]; left?: { provider: string; box: string; name: string; running?: true }[] }
 
 export type Options = {
   projects: { id: string; name: string; size?: string; environment?: string | null; saveTemplate?: boolean }[]

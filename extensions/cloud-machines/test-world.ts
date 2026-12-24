@@ -63,7 +63,16 @@ export function fakeHost(fake: FakeCubicle) {
   const calls: { method: string; link: string; params: unknown }[] = []
   const answers: Record<string, (params: any) => unknown> = {}
   /** `stuck`: Superego there never answers. `lacking`: this Superego can't run machines. */
-  const state: { stuck: boolean; lacking?: string; owner?: MachineOwner; owned: number } = { stuck: false, owned: 0 }
+  const state: {
+    stuck: boolean; lacking?: string; owner?: MachineOwner; owned: number
+    /** What the core refuses, by what's asked and of which machine; or never answers. */
+    broken?: (what: 'watch' | 'sleep' | 'refresh' | 'call' | 'own', link: string) => 'fails' | 'hangs' | undefined
+  } = { stuck: false, owned: 0 }
+  const meet = (what: 'watch' | 'sleep' | 'refresh' | 'call' | 'own', link: string): Promise<never> | undefined => {
+    const how = state.broken?.(what, link)
+    if (how === 'fails') throw new RpcError('broken', `${what} is broken for ${link}`)
+    return how === 'hangs' ? new Promise<never>(() => {}) : undefined
+  }
   const claims: { id: string; target: string }[] = []
   let made = 0
   /** What every question comes with. */
@@ -121,8 +130,9 @@ export function fakeHost(fake: FakeCubicle) {
       }
       for (const id of links.keys()) void link(id)
     },
-    refresh: (id) => core.refresh(id),
+    refresh: async (id) => { await meet('refresh', id); return core.refresh(id) },
     sleep: async (id) => {
+      await meet('sleep', id)
       const l = line(id)
       calls.push({ method: 'sleep', link: id, params: null })
       if (shown.get(id)?.some((t) => t.status.state === 'working' || t.status.state === 'blocked') || flags.snoozedWorking) throw new RpcError('busy', 'a thread is working there')
@@ -134,8 +144,15 @@ export function fakeHost(fake: FakeCubicle) {
       id, label: l.label, state: l.state, ...(l.owner ? { owner: l.owner } : {}), ...(l.kind ? { kind: l.kind } : {}), ...(l.thread ? { thread: l.thread } : {}),
       ...(l.state === 'asleep' || l.state === 'waking' ? { sleep: { since: 0, ...(l.problem ? { problem: l.problem } : {}) } } : {}),
     }) as MachineEntry),
-    watch: (link, listener) => { listeners.set(link, listener); return () => listeners.delete(link) },
+    watch: (link, listener) => {
+      meet('watch', link)
+      // As the core: a machine it hasn't got can't be watched.
+      if (!links.has(link)) throw new RpcError('not_found', `No machine ${link} here`)
+      listeners.set(link, listener)
+      return () => listeners.delete(link)
+    },
     call: async (link, method, params) => {
+      await meet('call', link)
       calls.push({ method, link, params })
       if (answers[method]) return answers[method]!(params)
       if (method === 'agent.models') return { models: [{ value: 'anthropic/claude' }] }
@@ -146,6 +163,10 @@ export function fakeHost(fake: FakeCubicle) {
   }
   return {
     host, links, calls, answers, state, claims, core,
+    /** Whether its threads are watched by the daemon there is now. */
+    watched: (link: string) => listeners.has(link),
+    /** A daemon that stopped watches nothing. */
+    forget: () => listeners.clear(),
     show: (link: string, threads: ThreadInfo[] | null) => { if (threads) shown.set(link, threads); listeners.get(link)?.(threads) },
   }
 }
@@ -206,7 +227,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   const superegoRepo = await repo({ 'package.json': '{"packageManager": "pnpm@12.14.0"}' })
   const app = await repo({ 'README.md': '# app', '.agents/setup': SETUP, '.agents/resume': '#!/usr/bin/env bash\necho resumed\n', '.gitignore': 'config/master.key\n' }, ['.agents/setup', '.agents/resume'])
   const machines = fakeHost(fake)
-  const handle: { engine?: Engine; place?: PlaceSpec } = {}
+  const handle: { engine?: Engine; place?: PlaceSpec; readFails?: () => void } = {}
   const knownHosts = options.knownHosts ?? join(await mkdtemp(join(tmpdir(), 'cm-ssh-')), 'known_hosts')
   const extension = cloudMachinesExtension({
     superegoUrl: superegoRepo,
@@ -215,6 +236,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     engine: (e) => { handle.engine = e },
     place: (spec) => { handle.place = spec },
+    reading: () => handle.readFails?.(),
   })
   const daemon = await testDaemon({ extensions: [extension] })
   await daemon.setSecret(KEY.cubicle, API_KEY)

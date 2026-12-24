@@ -299,7 +299,7 @@ it('stops and shows a Box with its label that it has no record of, for the user 
   const mine = [...w.fake.boxes.values()][0]!.labels[LABEL]!
   const lost = await w.fake.addBox({ name: 'lost-one', labels: { [LABEL]: mine, [RECORD_LABEL]: 'cm-forgotten' } })
   const theirs = await w.fake.addBox({ name: 'superego-trial' })
-  await w.overview.until((o) => o.left?.[0]?.name === 'lost-one', 'shown')
+  await w.overview.until((o) => o.left?.[0]?.name === 'lost-one' && !o.left[0].running, 'shown, and stopped')
   expect(lost.state).toBe('paused')
   expect(theirs.state).toBe('running')
   await expect(w.daemon.dispatch(ACTIONS.removeLeft, { box: theirs.id })).rejects.toThrow(/No such Box/)

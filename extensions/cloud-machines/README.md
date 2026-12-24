@@ -62,7 +62,10 @@ with no checkout here are asked about).
   something to lose, or still starting or being archived, is warned about three days before.
 - **A setup that failed** doesn't stop a VM: its thread says so above the message box, with its log, until you dismiss it or
   it's run again. A kept machine's threads do for a day.
-- **Left behind**: a VM with this extension's label that nothing here has a record of is stopped and listed, to be deleted.
+- **One machine in trouble** (a record that can't be read, a Box that doesn't answer, one Superego no longer has) is said on its
+  row and holds up no other.
+- **Left behind**: a VM with this extension's label that nothing here has a record of is stopped and listed, to be deleted; so
+  is one Superego itself has lost.
 - **Labels**: every VM it makes carries `superego-cloud-machines=<this machine's id>`. It touches no other, nor a snapshot that
   isn't one of its templates. A key for another organization doesn't see them, and that isn't taken for their being gone.
 - Machines made before Superego ran them are taken over as it starts, each only if its VM carries its label. Until one is,
