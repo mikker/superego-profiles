@@ -1,25 +1,33 @@
 // What a VM has, brought home before it's deleted. An inventory of it is taken there (box/inventory.py: every ref,
 // worktree, stash and file not committed); the user is asked about what isn't committed, which is committed there or
 // goes with the VM; every commit is fetched into branches and tags of the checkout here, a name taken here by other
-// commits asked about; and the inventory is taken again: whatever changed meanwhile that this didn't do starts it over.
-// Its print is what was agreed to and brought. Nothing here deletes anything.
+// commits asked about; and the inventory is taken again: whatever isn't as this left it starts it over. Its print is what
+// was agreed to and brought. Nothing here deletes anything.
+//
+// The rule throughout: what isn't certainly kept (nowhere here takes it, it can't be committed) is asked about, by what's
+// in it, never decided for the user; and nothing found is taken for what this did because it looks like it.
 //
 // It may be run again from its top at any point (a question's answer comes to another run of it), so it takes up what's
 // done from the VM and the checkout as they are, and from what it wrote down (`Remembered`).
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Brought, JobHandle, JobQuestion } from 'superego'
 import type { Git } from './local.ts'
 
-type LooseFile = { path: string; state: string; index: string; hash: string; stuck?: true }
-type Tree = { path: string; head: string | null; branch?: string | null; files: LooseFile[] }
+/** `stuck`: it can't be committed from there, and why. */
+type LooseFile = { path: string; state: string; index: string; hash: string; stuck?: 'repository' | 'conflict' | 'special' | 'hidden' }
+/** `pending`: commits only a merge or a rebase half done there has. */
+type Tree = { path: string; head: string | null; branch: string | null; pending: string[]; files: LooseFile[] }
 type Ref = { name: string; object: string; commit: string | null }
-type Repo = { dir: string; missing?: true; refs: Ref[]; trees: Tree[]; stashes: { commit: string; title: string }[]; pushed?: string[] }
-export type Inventory = { repos: Repo[] }
+type Repo = { dir: string; missing?: true; refs: Ref[]; trees: Tree[]; stashes: { commit: string; title: string }[]; large: string[] }
+/** `projects`, `plain`: every project there, and those of their folders that are no repository; only asked for of a kept one. */
+export type Inventory = { repos: Repo[]; projects?: { id: string; name: string; paths: string[] }[]; plain?: string[] }
 
 /** A repository there: `checkout`, the folder here that takes its commits, if there is one; `own`, its thread's branch. */
 export type Place = { dir: string; name: string; checkout?: string; own?: string; from?: string }
 
-export type HandOver = { message: string; commit: { path: string; add: string[] }[]; out: { dir: string; commits: string[] }[] }
+export type HandOver = { message: string; staged: string; commit: Tree[]; out: { dir: string; commits: string[] }[] }
 
 /** What an archive wrote down as it went, for its next run. */
 export type Remembered = {
@@ -33,14 +41,15 @@ export type Remembered = {
 
 export type Vm = {
   inventory(): Promise<Inventory>
-  handOver(plan: HandOver): Promise<void>
+  /** The commit each worktree named is at after; or that one wasn't as it was said to be, and nothing's to be made of the rest. */
+  handOver(plan: HandOver): Promise<{ made: Record<string, string | null> } | { changed: string }>
   /** Where git reaches a repository there. */
   url(dir: string): string
 }
 
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-/** The print of what's there: its refs, worktrees and stashes by commit, its files not committed by their contents. */
-export const printOf = (inventory: Inventory) => sha(inventory.repos.map(({ pushed: _, ...repo }) => repo))
+/** The print of what's there: its projects, its refs, worktrees and stashes by commit, its files not committed by their contents. */
+export const printOf = (inventory: Inventory) => sha(inventory)
 
 const looseOf = (inventory: Inventory) => inventory.repos.flatMap((repo) => [
   ...repo.trees.flatMap((tree) => tree.files.map((file) => ({ repo, tree, file }))),
@@ -57,12 +66,12 @@ export async function bringHome(vm: Vm, git: Git, options: {
   /** Whose machine it is: a thread's (its title), or kept (its name). */
   title: string
   kept: boolean
-  places: Place[]
+  /** What each repository there is, and the checkout here that takes what it has: the machine's own first. */
+  placeOf(dir: string, inventory: Inventory): Promise<Place>
   remembered: Remembered
   save(remembered: Remembered): Promise<void>
 }, job: JobHandle): Promise<Brought> {
-  const { places, remembered } = options
-  const placeOf = (dir: string) => places.find((p) => p.dir === dir)!
+  const { remembered } = options
   const keep = (label: string) => ({ id: 'cancel', label, cancel: true as const })
 
   for (let round = 0; round < ROUNDS; round++) {
@@ -81,39 +90,44 @@ export async function bringHome(vm: Vm, git: Git, options: {
     // What isn't committed: asked about by what's in it, so an answer holds for no other contents.
     const loose = looseOf(now)
     let stashes = false
+    if (now.plain?.length) {
+      await job.ask({
+        id: `plain:${sha(now.plain)}`, title: `${now.plain.length === 1 ? 'A project isn’t' : `${now.plain.length} projects aren’t`} in git`, detail: 'What’s in it is deleted with the VM.', items: now.plain.map((dir) => dir.startsWith('/') ? dir : `~/${dir}`), dialog: true,
+        choices: [keep('Cancel'), { id: 'delete', label: 'Delete it', style: 'danger' }],
+      })
+    }
     if (loose.length) {
       const agreed = remembered.agreed?.hash === hashOf(now) ? remembered.agreed : undefined
       if (agreed) stashes = agreed.stashes
       else if (await job.ask(question(loose, hashOf(now), options.kept)) === 'commit') {
         stashes = true
         job.step('Committing what isn’t committed')
-        await vm.handOver({
-          message: `Work in progress: ${options.title}`, out: [],
-          commit: now.repos.flatMap((repo) => repo.trees.flatMap((tree) => {
-            const files = tree.files.filter((f) => !f.stuck)
-            // Staged as it is, it's committed from there: there's nothing to add.
-            return files.length ? [{ path: tree.path, add: files.filter((f) => f.state[1] !== '.').map((f) => f.path) }] : []
-          })),
+        const made = await vm.handOver({
+          message: `Work in progress: ${options.title}`, staged: `Work in progress, staged: ${options.title}`, out: [],
+          commit: now.repos.flatMap((repo) => repo.trees.filter((tree) => tree.files.some((f) => !f.stuck))),
         })
         const after = await vm.inventory()
-        if (!onlyCommitted(now, after)) continue
+        // As agreed to, with those commits and nothing else: else it's looked at, and asked about, anew.
+        if ('changed' in made || printOf(after) !== printOf(committed(now, made.made))) continue
         now = after
         remembered.agreed = { hash: hashOf(now), stashes }
         await options.save(remembered)
       }
     }
 
-    // Commits that are on no branch there: a worktree's with none out, a stash's.
+    // Commits that are on no branch there: a worktree's with none out, a stash's, one a merge half done has.
     const tips = (repo: Repo) => [...new Set([
-      ...repo.trees.flatMap((t) => t.head && !t.branch ? [t.head] : []),
+      ...repo.trees.flatMap((t) => [...(t.head && !t.branch ? [t.head] : []), ...t.pending]),
       ...(stashes ? repo.stashes.map((s) => s.commit) : []),
     ])]
     const commits = new Map<string, string[]>()
     const brought: { place: Place; branch: string; commit: string; own: boolean }[] = []
-    if (now.repos.some((r) => tips(r).length)) await vm.handOver({ message: '', commit: [], out: now.repos.filter((r) => !r.missing).map((r) => ({ dir: r.dir, commits: tips(r) })) })
+    const places = new Map<string, Place>()
+    for (const repo of now.repos) places.set(repo.dir, await options.placeOf(repo.dir, now))
+    if (now.repos.some((r) => tips(r).length)) await vm.handOver({ message: '', staged: '', commit: [], out: now.repos.filter((r) => !r.missing).map((r) => ({ dir: r.dir, commits: tips(r) })) })
     for (const repo of now.repos) {
       if (repo.missing) continue
-      const place = placeOf(repo.dir)
+      const place = places.get(repo.dir)!
       const all = [...new Set([...repo.refs.flatMap((r) => r.commit ? [r.commit] : []), ...repo.trees.flatMap((t) => t.head ? [t.head] : []), ...tips(repo)])]
       if (!place.checkout) {
         await nowhere(repo, place, tips(repo))
@@ -124,13 +138,14 @@ export async function bringHome(vm: Vm, git: Git, options: {
       for (const commit of all) {
         if (!await reachable(place.checkout, commit)) throw new Error(`commit ${commit.slice(0, 7)} of ${place.name} didn’t come to ${place.checkout}`)
       }
+      await largeFiles(repo, place)
       commits.set(place.checkout, [...commits.get(place.checkout) ?? [], ...all])
     }
 
     // Again, last: what was asked about and brought is what's there, or it starts over.
     const last = await vm.inventory()
     if (printOf(last) !== printOf(now)) continue
-    const main = places[0]
+    const main = [...places.values()][0]
     return {
       print: printOf(last), checkouts: [...commits].map(([checkout, commits]) => ({ checkout, commits })),
       ended: await endedOf(brought, main),
@@ -138,16 +153,32 @@ export async function bringHome(vm: Vm, git: Git, options: {
   }
   throw new Error('what’s there keeps changing')
 
-  /** A repository with no checkout here to take what it has: what no remote of its own has either is asked about. */
+  /**
+   * A repository with no checkout here to take what it has: all of it is asked about. That it once came from here, or that
+   * a remote had it when last asked, is no proof anyone has it now.
+   */
   async function nowhere(repo: Repo, place: Place, tips: string[]) {
     const lost = [
-      ...repo.refs.filter((r) => !r.commit || (!repo.pushed?.includes(r.commit) && r.commit !== place.from)).map((r) => ({ name: r.name.replace(/^refs\/(heads|tags)\//, ''), at: r.object })),
-      ...tips.filter((t) => !repo.pushed?.includes(t)).map((t) => ({ name: t.slice(0, 7), at: t })),
+      ...repo.refs.map((r) => ({ name: r.name.replace(/^refs\/(heads|tags)\//, ''), at: r.object })),
+      ...tips.map((t) => ({ name: t.slice(0, 7), at: t })),
     ]
     if (!lost.length) return
     await job.ask({
       id: `nowhere:${repo.dir}:${sha(lost)}`, title: `${lost.length === 1 ? 'This branch has' : 'These branches have'} nowhere to go here`,
       detail: `${place.name} has no checkout on this computer. ${lost.length === 1 ? 'It’s' : 'They’re'} deleted with the VM.`, items: lost.map((l) => l.name), dialog: true,
+      choices: [keep('Cancel'), { id: 'delete', label: lost.length === 1 ? 'Delete it' : 'Delete them', style: 'danger' }],
+    })
+  }
+
+  /** What git LFS keeps there and not here: a branch brought home names it, and hasn't got it. */
+  async function largeFiles(repo: Repo, place: Place) {
+    if (!repo.large.length) return
+    const common = await git.run(place.checkout!, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+    const lost = repo.large.filter((name) => !existsSync(join(common, 'lfs', 'objects', name.slice(0, 2), name.slice(2, 4), name)))
+    if (!lost.length) return
+    await job.ask({
+      id: `large:${repo.dir}:${sha(lost)}`, title: `${plural(lost.length, 'large file')} (git LFS) can’t be brought to this computer`, dialog: true,
+      detail: `A branch says which, not what’s in ${lost.length === 1 ? 'it' : 'them'}. Unless ${lost.length === 1 ? 'it was' : 'they were'} pushed with git lfs push, ${lost.length === 1 ? 'it goes' : 'they go'} with the VM.`,
       choices: [keep('Cancel'), { id: 'delete', label: lost.length === 1 ? 'Delete it' : 'Delete them', style: 'danger' }],
     })
   }
@@ -180,17 +211,26 @@ export async function bringHome(vm: Vm, git: Git, options: {
         if (!here) await git.run(checkout, ['update-ref', tag.name, tag.object, ZERO])
         // Another tag of its name here: its commit is kept by a branch.
         else if (tag.commit) await put(tag.name, `${stem}-${short(tag)}`, tag.commit, false)
-        else throw new Error(`tag ${short(tag)} is another here`)
+        else await noCommit(tag)
       }
       const branches = repo.refs.filter((r) => r.name.startsWith('refs/heads/')).sort((a, b) => Number(short(b) === place.own) - Number(short(a) === place.own))
       for (const b of branches) await put(b.name, short(b), b.commit!, short(b) === place.own)
       const stashed = new Set(repo.stashes.map((s) => s.commit))
       for (const [i, tip] of tips.entries()) await put(tip, `${stem}-${stashed.has(tip) ? `stash-${i + 1}` : tip.slice(0, 7)}`, tip, false)
       for (const r of other) if (r.commit) await put(r.name, `${stem}-${r.name.slice('refs/'.length).replace(/\//g, '-')}`, r.commit, false)
+        else await noCommit(r)
     } finally {
       await clear()
     }
     return done
+
+    /** A ref that names no commit, so no branch here can hold it. */
+    async function noCommit(ref: Ref) {
+      await job.ask({
+        id: `ref:${repo.dir}:${ref.name}:${ref.object}`, title: `${ref.name} can’t be brought to this computer`, detail: 'It isn’t a commit. It’s deleted with the VM.', dialog: true,
+        choices: [keep('Cancel'), { id: 'delete', label: 'Delete it', style: 'danger' }],
+      })
+    }
 
     /** `commit` on a branch here: `wanted`, or, where that's taken by other commits, the name the user picks. */
     async function put(ref: string, wanted: string, commit: string, own: boolean) {
@@ -219,7 +259,8 @@ export async function bringHome(vm: Vm, git: Git, options: {
         }
         const other = await free(name)
         await job.ask({
-          id: `name:${key}:${name}:${commit}`, title: `Not ${options.kept ? 'deleted' : 'archived'}: ${name} is already a branch here, with other commits`, detail: 'The VM is kept.', failed: true,
+          // The name offered is in it: agreeing to one is agreeing to no other.
+          id: `name:${key}:${name}:${other}:${commit}`, title: `Not ${options.kept ? 'deleted' : 'archived'}: ${name} is already a branch here, with other commits`, detail: 'The VM is kept.', failed: true,
           choices: [{ id: 'other', label: `Bring it as ${other}`, style: 'primary' }, keep('Keep working')],
         })
         name = remembered.names[key] = other
@@ -250,22 +291,25 @@ export async function bringHome(vm: Vm, git: Git, options: {
   }
 }
 
-/** Whether all that changed between two inventories is what was to be committed: on what each worktree had out, and all of it. */
-function onlyCommitted(before: Inventory, after: Inventory) {
+/** What there'd be once what was agreed to is committed, each worktree at the commit it was said to be left at. */
+function committed(before: Inventory, made: Record<string, string | null>): Inventory {
   const expected = structuredClone(before)
-  for (const [i, repo] of expected.repos.entries()) {
-    for (const [j, tree] of repo.trees.entries()) {
-      const to = after.repos[i]?.trees[j]
-      if (!to || !tree.files.some((f) => !f.stuck)) continue
-      tree.files = tree.files.filter((f) => f.stuck)
-      tree.head = to.head
-      const ref = repo.refs.find((r) => r.name === tree.branch)
-      if (ref) ref.object = ref.commit = to.head!
-      // A branch with no commit until now has one.
-      else if (tree.branch) { const made = after.repos[i]!.refs.findIndex((r) => r.name === tree.branch); if (made >= 0) repo.refs.splice(made, 0, after.repos[i]!.refs[made]!) }
-    }
+  for (const repo of expected.repos) for (const tree of repo.trees) {
+    if (!(tree.path in made)) continue
+    const head = made[tree.path]!
+    tree.files = tree.files.filter((f) => f.stuck)
+    tree.head = head
+    const ref = repo.refs.find((r) => r.name === tree.branch)
+    if (ref) ref.object = ref.commit = head
+    // A branch with no commit until now has one, in its place among them.
+    else if (tree.branch) repo.refs = [...repo.refs, { name: tree.branch, object: head, commit: head }].sort((a, b) => a.name < b.name ? -1 : 1)
   }
-  return printOf(expected) === printOf(after)
+  return expected
+}
+
+/** Why something can't be committed from there, said of one and of several. */
+const STUCK: Record<NonNullable<LooseFile['stuck']>, string> = {
+  repository: 'a repository of its own with work of its own', conflict: 'in a merge with conflicts', special: 'no ordinary file', hidden: 'changed where git was told not to look',
 }
 
 function question(loose: ReturnType<typeof looseOf>, hash: string, kept: boolean): JobQuestion {
@@ -273,13 +317,13 @@ function question(loose: ReturnType<typeof looseOf>, hash: string, kept: boolean
   const trees = new Set(loose.map((x) => 'file' in x ? x.tree.path : x.repo.dir))
   const nameOf = (x: (typeof loose)[number]) => 'file' in x ? `${trees.size > 1 ? `${x.tree.path.split('/').pop()}/` : ''}${x.file.path}` : `Stash: ${x.stash.title}`
   const names = loose.map(nameOf)
-  const stuck = loose.flatMap((x) => 'file' in x && x.file.stuck ? [nameOf(x)] : [])
+  const stuck = loose.flatMap((x) => 'file' in x && x.file.stuck ? [`${nameOf(x)} (${STUCK[x.file.stuck]})`] : [])
   const can = loose.length - stuck.length
   const files = loose.every((x) => 'file' in x)
   return {
     id: `files:${hash}`, dialog: true,
     title: can ? `Commit ${files ? plural(can, 'file') : plural(can, 'change')} before ${doing}?` : `${plural(stuck.length, 'thing')} here can’t be committed`,
-    detail: `Anything not committed is deleted with the VM.${stuck.length && can ? ` That goes for ${stuck.join(', ')} whichever you pick: ${stuck.length === 1 ? 'it’s a repository of its own' : 'they’re repositories of their own'}.` : ''}`,
+    detail: `Anything not committed is deleted with the VM.${stuck.length ? ` ${can ? 'Whichever you pick, that goes for' : 'That goes for'} ${stuck.slice(0, 5).join(', ')}${stuck.length > 5 ? ` and ${stuck.length - 5} more` : ''}.` : ''}`,
     items: names.length > SHOWN ? [...names.slice(0, SHOWN), `and ${names.length - SHOWN} more`] : names,
     choices: [
       { id: 'cancel', label: 'Cancel', cancel: true }, { id: 'delete', label: names.length === 1 ? 'Delete it' : 'Delete them', style: 'danger' },

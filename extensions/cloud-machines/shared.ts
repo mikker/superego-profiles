@@ -94,6 +94,8 @@ export type MachineView = {
   expiresAt?: number | null
   template?: boolean
   retry?: 'create' | 'wake'
+  /** Deleted from here, as it is: it never got to be a machine. One that did is put away by the core. */
+  removable?: true
   /** Whether `work` was read since it last slept. */
   workFresh?: boolean
 }

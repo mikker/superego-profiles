@@ -87,6 +87,24 @@ it('a start given up while its create’s answer is lost, and the Box lands afte
   await w.engine().discard('cubicle', 'start.never')
 }, 30_000)
 
+it('a failed start nobody answers: the Box that lands after is found, stopped and written down; Try again takes it up', async () => {
+  const w = await world()
+  await ready(w)
+  const start = await w.start('q1')
+  w.fake.lose('create', 500)
+  await expect(w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).rejects.toThrow(/no answer/)
+  await w.daemon.until(() => [...w.fake.boxes.values()][0]?.state === 'paused', 'stopped')
+  expect(w.engine().kept().machines[0]!.boxId).toBe([...w.fake.boxes.values()][0]!.id)
+  await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)
+  expect(w.fake.boxes.size).toBe(1)
+  // One whose pause failed as it did is stopped later all the same.
+  const other = await w.start('q2')
+  w.fake.scripts['claim.sh'] = () => 1
+  w.fake.fault({ route: 'pause', status: 500, code: 'internal' })
+  await expect(w.engine().prepare('cubicle', other, { size: 'small' }, fakeJob(other.id).job)).rejects.toThrow(/Claiming it failed/)
+  await w.daemon.until(() => [...w.fake.boxes.values()][1]?.state === 'paused', 'stopped too')
+}, 30_000)
+
 it('a start given up isn’t over while it can’t be known whether a Box was made: its record stays, and it’s asked again', async () => {
   const w = await world()
   await ready(w)
@@ -218,8 +236,7 @@ it('takes up a machine added just before the daemon stopped, rather than add it 
   const rec = w.engine().kept().machines[0]!
   delete rec.link
   rec.phase = 'creating'
-  rec.next--
-  rec.next--
+  rec.step = 'add'
   expect((await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).machine).toBe(machine)
   expect(w.machines.links.size).toBe(1)
 }, 30_000)

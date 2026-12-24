@@ -13,7 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { RpcError, type JobHandle, type MachineArchive, type MachineEntry, type MachineKind, type MachineOwner, type MachineStands, type PlaceStart, type ThreadInfo, type WorktreeStatus } from 'superego'
 import { ended, ProviderError, type Box, type Command, type NewBox, type Provider, type Size } from './provider.ts'
 import { headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git, type SuperegoSource } from './local.ts'
-import { bringHome, printOf, type HandOver, type Inventory, type Place, type Remembered } from './archive.ts'
+import { bringHome, printOf, type HandOver, type Inventory, type Place, type Remembered, type Vm } from './archive.ts'
 import { archiveOf, gather, type Copied } from './copies.ts'
 import { modelsOf, withReport, type Reported } from './models.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
@@ -25,6 +25,11 @@ import {
 export const SUPEREGO_DIR = '.superego-cloud/superego'
 
 export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'copies', 'daemon', 'resume', 'add', 'discard']
+
+/** The step after one, or that there's none. */
+const after = (step: Step): Step | 'end' => STEPS[STEPS.indexOf(step) + 1] ?? 'end'
+/** As 0.1 had them: a record of its says where it was by a place among these (`next`). */
+const STEPS_BEFORE: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'daemon', 'resume', 'discard']
 
 export type Rec = {
   id: string
@@ -51,7 +56,8 @@ export type Rec = {
   saveTemplate: boolean
   createdAt: number
   phase: 'creating' | 'ready' | 'failed' | 'deleting'
-  next: number
+  /** The step it's at, by name: the steps there are change with versions. `end`: all done. */
+  step: Step | 'end'
   steps: StepLog[]
   attempt: number
   error?: string
@@ -96,12 +102,14 @@ export type Rec = {
   refreshedAt?: number
   /** Being put away, and not done: said before its Box would be deleted, whatever's on it. */
   leaving?: boolean
+  /** The provider shows no such Box. */
+  vanished?: boolean
   updating?: boolean
   /** How many times its Superego was updated: the next one's commands. */
   updates?: number
-  /** Its archive, or its deletion, as far as it's gone (archive.ts); and the repositories there it looked at. */
+  /** Its archive, or its deletion, as far as it's gone (archive.ts); `every`: of all the projects there, as a kept one's is. */
   archive?: Remembered
-  repos?: string[]
+  every?: boolean
   /** Everything there was stopped for the last look (box/quiet.sh): starting it brings that back. */
   stilled?: boolean
   told?: string[]
@@ -556,7 +564,8 @@ export function createEngine(deps: Deps) {
     },
     async checkout(rec) {
       const p = rec.project!
-      const { commit, base, branch = base } = rec.given!
+      if (!rec.given) throw new Error(`${p.source} isn't a git repository with a commit any more`)
+      const { commit, base, branch = base } = rec.given
       const [origin, who, setupHash] = await Promise.all([originOf(deps.git, p.source), identityOf(deps.git, p.source), setupHashAt(deps.git, p.source, commit)])
       await exec(rec, scriptArgv('checkout.sh', dirOf(rec), origin, who.name, who.email), { log: 'create' })
       await push(deps.git, p.source, deps.host.gitUrl(box(rec), dirOf(rec)), commit, 'refs/superego/from')
@@ -822,22 +831,22 @@ export function createEngine(deps: Deps) {
     try {
       // Taken up again (a retry, a restart): its Box was paused after a failure, slept meanwhile, or is gone.
       const resumed = find(id)
-      if (resumed?.boxId && resumed.next > 0 && resumed.phase === 'creating' && STEPS[resumed.next] !== 'discard' && !resumed.link) {
+      if (resumed?.boxId && resumed.step !== 'box' && resumed.step !== 'end' && resumed.phase === 'creating' && resumed.step !== 'discard' && !resumed.link) {
         try {
           const p = await providerOf(resumed.provider)
           const b = await stands(resumed, p)
-          if (!b) await change(id, (r) => { r.next = 0; r.attempt++; r.steps = []; r.commands = {}; delete r.boxId; delete r.from; delete r.setup })
+          if (!b) await change(id, (r) => { r.step = 'box'; r.attempt++; r.steps = []; r.commands = {}; delete r.boxId; delete r.from; delete r.setup })
           else if (b.state !== 'running') await p.start(b.id)
         } catch (error) {
-          await fail(id, STEPS[resumed.next]!, error)
+          await fail(id, resumed.step, error)
           return
         }
       }
       for (;;) {
         const rec = find(id)
         if (!rec || rec.phase !== 'creating' || signal.aborted) return
-        const step = STEPS[rec.next]
-        if (!step) {
+        const { step } = rec
+        if (step === 'end') {
           if (rec.purpose === 'template') return drop(id)
           rec.phase = 'ready'
           rec.lastBusyAt = Date.now()
@@ -848,7 +857,7 @@ export function createEngine(deps: Deps) {
         }
         const skipped = skipOf(rec, step)
         if (skipped) {
-          await change(id, (r) => { r.steps = [...r.steps.filter((s) => s.step !== step), { step, state: 'skipped', at: Date.now(), note: skipped }]; r.next++ })
+          await change(id, (r) => { r.steps = [...r.steps.filter((s) => s.step !== step), { step, state: 'skipped', at: Date.now(), note: skipped }]; r.step = after(step) })
           continue
         }
         await change(id, (r) => { r.steps = [...r.steps.filter((s) => s.step !== step), { step, state: 'running', at: Date.now() }] })
@@ -858,7 +867,7 @@ export function createEngine(deps: Deps) {
           const note = await steps[step](rec, signal)
           await change(id, (r) => {
             r.steps = [...r.steps.filter((s) => s.step !== step), { step, state: 'done', at: Date.now(), ...(note ? { note } : {}) }]
-            r.next++
+            r.step = after(step)
           })
         } catch (error) {
           if (signal.aborted) return
@@ -1069,6 +1078,7 @@ export function createEngine(deps: Deps) {
     // Listed by this key: whose they are, for a machine made before that was written down.
     const account = await p.account().catch(() => undefined)
     for (const rec of kept.machines.filter((m) => m.provider === id)) {
+      await reconcile(rec, p, boxes)
       if (!rec.boxId || rec.phase === 'deleting') continue
       const b = boxes.get(rec.boxId)
       if (!b) {
@@ -1081,7 +1091,7 @@ export function createEngine(deps: Deps) {
           ? `${nameOf(rec)}'s Box no longer carries cloud-machines' label: left alone`
           : `${nameOf(rec)}'s Box is gone (deleted at ${p.name})`
         if (rec.warnings.gone === words) continue
-        await change(rec.id, (r) => { r.warnings.gone = words })
+        await change(rec.id, (r) => { r.warnings.gone = words; if (!there) r.vanished = true })
         deps.problem(words)
         continue
       }
@@ -1126,6 +1136,32 @@ export function createEngine(deps: Deps) {
         })
       }
     }
+  }
+
+  const stopping = new Set<string>()
+  /**
+   * A record nothing is at, against what the provider lists: the Box a create came to after its answer was lost is its
+   * own from now; and one that failed, or was given up, doesn't run, whatever kept it from being stopped then.
+   */
+  async function reconcile(rec: Rec, p: Provider, boxes: Map<string, Box>) {
+    if (controllers.has(rec.id)) return
+    if (rec.creating && !rec.boxId) {
+      const made = [...boxes.values()].find((b) => b.labels[RECORD_LABEL] === rec.id && b.state !== 'deleting')
+      if (made) await change(rec.id, (r) => { delete r.creating; r.creates = (r.creates ?? 0) + 1; r.boxId = made.id; r.target = made.sshTarget ?? r.target; r.home = made.home })
+    }
+    const off = rec.phase === 'failed' || rec.phase === 'deleting'
+    if (!off || rec.link || !rec.boxId || boxes.get(rec.boxId)?.state !== 'running' || stopping.has(rec.id)) return
+    stopping.add(rec.id)
+    // After whatever is under way with it, and only if it's still so by then.
+    void exclusive(rec.id, async () => {
+      const now = find(rec.id)
+      if (!now || (now.phase !== 'failed' && now.phase !== 'deleting')) return
+      await p.pause(now.boxId!)
+      await change(rec.id, (r) => { delete r.warnings.billing })
+    }).catch(async (error) => {
+      console.error(`cloud-machines: stopping ${rec.name}: ${message(error)}`)
+      await change(rec.id, (r) => { r.warnings.billing = `It failed, and still runs and may cost: ${plain(error)}` })
+    }).finally(() => stopping.delete(rec.id))
   }
 
   /** Boxes with this extension's label that nothing here knows: stopped, so they cost nothing, and shown to be deleted. */
@@ -1241,8 +1277,14 @@ export function createEngine(deps: Deps) {
       if (!b) throw new RpcError('gone', `The VM is gone (deleted at ${p.name})`)
       if (b.state !== 'running') await until(signal, p.start(b.id).catch((error) => { throw new Error(plain(error)) }))
       if (rec.stilled) {
-        await until(signal, exec(rec, scriptArgv('revive.sh'), { log: 'create' }))
-        await change(rec.id, (r) => { delete r.stilled })
+        const ran = await until(signal, exec(rec, scriptArgv('revive.sh'), { log: 'create', env: { SUPEREGO_CLOUD_BOX: rec.boxId! } }))
+        const failed = /^not started: (.+)$/m.exec(ran.stdout)?.[1]
+        // Superego's back, so it's used again; what isn't is said, and tried again at the next start.
+        if (failed) console.error(`cloud-machines: ${rec.name}: didn't start again: ${failed}`)
+        await change(rec.id, (r) => {
+          if (failed) r.warnings.services = `Stopped for the last look, and didn't start again: ${failed}`
+          else { delete r.stilled; delete r.warnings.services }
+        })
       }
       await change(rec.id, (r) => { r.lastBusyAt = Date.now(); r.boxState = 'running' })
     },
@@ -1274,18 +1316,20 @@ export function createEngine(deps: Deps) {
       const rec = await named(at.machine)
       archiving.add(rec.id)
       try {
-        const places = await placesOf(rec, !at.thread)
-        await change(rec.id, (r) => { r.leaving = true; r.repos = places.map((x) => x.dir); r.archive ??= { names: {}, brought: {} } })
+        // Of a kept one, every project there is; the last look is of the same.
+        await change(rec.id, (r) => { r.leaving = true; r.every = !at.thread; r.archive ??= { names: {}, brought: {} } })
         const p = await providerOf(rec.provider)
         return await bringHome({
           inventory: () => inventory(rec, job.signal),
           handOver: async (plan: HandOver) => {
             await p.write(rec.boxId!, '.superego-cloud/hand-over.json', Buffer.from(JSON.stringify(plan)))
-            await read(rec, 'committing there', scriptArgv('hand-over.py'), 10 * 60, job.signal)
+            const said = JSON.parse(await read(rec, 'committing there', scriptArgv('hand-over.py'), 10 * 60, job.signal)) as Awaited<ReturnType<Vm['handOver']>> | { error: string }
+            if ('error' in said) throw new Error(said.error)
+            return said
           },
           url: (dir) => deps.host.gitUrl(box(rec), dir),
         }, deps.git, {
-          id: rec.id, title: nameOf(rec), kept: !at.thread, places, remembered: rec.archive!,
+          id: rec.id, title: nameOf(rec), kept: !at.thread, placeOf: (dir, inventory) => placeOf(rec, dir, inventory), remembered: rec.archive!,
           save: (remembered) => change(rec.id, (r) => { r.archive = remembered }),
         }, job)
       } finally {
@@ -1297,45 +1341,34 @@ export function createEngine(deps: Deps) {
       if (last) {
         // Written down before anything is stopped: a start brings it back, whatever becomes of this.
         await change(rec.id, (r) => { r.stilled = true })
-        await until(signal, exec(rec, scriptArgv('quiet.sh'), { log: 'create' }).catch((error) => { throw new Error(`what runs there couldn't be stopped: ${message(error)}`) }))
+        await until(signal, exec(rec, scriptArgv('quiet.sh'), { log: 'create', env: { SUPEREGO_CLOUD_BOX: rec.boxId! } }).catch((error) => { throw new Error(`what runs there couldn't be stopped: ${message(error)}`) }))
       }
       return printOf(await until(signal, inventory(rec, signal)))
     },
   } satisfies MachineOwner
 
+  /** What's there, now: its own project's repository; of a kept one that's leaving, every project's, as that list is now too. */
   async function inventory(rec: Rec, signal?: AbortSignal): Promise<Inventory> {
-    const repos = rec.repos ?? (rec.project ? [dirOf(rec)] : [])
-    if (!repos.length) return { repos: [] }
-    const said = JSON.parse(await read(rec, 'looking at what’s there', scriptArgv('inventory.py', ...repos), 10 * 60, signal)) as Inventory | { error: string }
+    const args = [...(rec.every ? ['--projects'] : []), ...(rec.project ? [dirOf(rec)] : [])]
+    if (!args.length) return { repos: [] }
+    const said = JSON.parse(await read(rec, 'looking at what’s there', scriptArgv('inventory.py', ...args), 10 * 60, signal)) as Inventory | { error: string }
     if ('error' in said) throw new Error(said.error)
     return said
   }
 
-  /**
-   * The repositories there to bring home, its own first; `all`: every project's there (a kept one's, where any may have
-   * been worked on). Each with the checkout here that takes its commits: where it came from, else its project's folder.
-   */
-  async function placesOf(rec: Rec, all: boolean): Promise<Place[]> {
-    const isCheckout = (dir: string) => deps.git.run(dir, ['rev-parse', '--git-dir']).then(() => true, () => false)
+  /** What a repository there is, and the checkout here that takes its commits: where it came from, else its project's folder. */
+  async function placeOf(rec: Rec, dir: string, { projects }: Inventory): Promise<Place> {
     const checkoutOf = async (candidates: (string | undefined)[]) => {
-      for (const dir of candidates) if (dir && await isCheckout(dir)) return dir
+      for (const at of candidates) if (at && await deps.git.run(at, ['rev-parse', '--git-dir']).then(() => true, () => false)) return at
       return undefined
     }
-    const places: Place[] = []
-    if (rec.project) {
+    if (rec.project && dir === dirOf(rec)) {
       const checkout = await checkoutOf([rec.project.source, ...(rec.project.id ? (await deps.project(rec.project.id))?.paths ?? [] : [])])
-      places.push({ dir: dirOf(rec), name: rec.project.name, ...(checkout ? { checkout } : {}), ...(rec.given?.branch ? { own: rec.given.branch } : {}), ...(rec.given ? { from: rec.given.commit } : {}) })
+      return { dir, name: rec.project.name, ...(checkout ? { checkout } : {}), ...(rec.given?.branch ? { own: rec.given.branch } : {}), ...(rec.given ? { from: rec.given.commit } : {}) }
     }
-    if (!all) return places
-    // Asked there, not over its link: that takes no such question once it's being put away.
-    const there = JSON.parse(await read(rec, 'listing its projects', scriptArgv('projects.sh'), 60)) as { id: string; name: string; paths: string[] }[]
-    for (const project of there) for (const path of project.paths) {
-      const dir = path.startsWith(`${rec.home}/`) ? path.slice(rec.home!.length + 1) : path
-      if (places.some((x) => x.dir === dir)) continue
-      const checkout = await checkoutOf((await deps.project(project.id))?.paths ?? [])
-      places.push({ dir, name: project.name, ...(checkout ? { checkout } : {}) })
-    }
-    return places
+    const project = projects?.find((p) => p.paths.some((path) => path === dir || path === `${rec.home}/${dir}`))
+    const checkout = await checkoutOf(project ? (await deps.project(project.id))?.paths ?? [] : [])
+    return { dir, name: project?.name ?? dir, ...(checkout ? { checkout } : {}) }
   }
 
   /**
@@ -1351,12 +1384,13 @@ export function createEngine(deps: Deps) {
         const entry = entryOf(rec)
         if (!entry || entry.owner || !rec.target) continue
         const p = await providerOf(rec.provider)
-        const b = rec.boxId ? await p.get(rec.boxId) : null
+        // Whose account it's in known, a key for another is waited out, not taken for its being gone.
+        const b = rec.account ? await stands(rec, p) : rec.boxId ? await p.get(rec.boxId) : null
         if (b?.labels[LABEL] === deps.machineId && b.labels[RECORD_LABEL] === rec.id) claim.push({ id: entry.id, target: rec.target, kind: kindOf(rec) })
         else {
           const why = `${nameOf(rec)} isn't taken over: ${b ? 'its Box doesn’t carry its label' : `${p.name} has no such Box`}`
           console.error(`cloud-machines: ${why}`)
-          await change(rec.id, (r) => { r.warnings.claim = why })
+          await change(rec.id, (r) => { r.warnings.claim = why; if (!b) r.vanished = true })
         }
       }
     } catch (error) {
@@ -1391,7 +1425,7 @@ export function createEngine(deps: Deps) {
       // Ready before, and off the core's list since: its Box went (made again), or it's to be added again.
       else if (find(id)!.phase === 'ready' && !entryOf(find(id)!)) {
         unwatch(id)
-        await change(id, (r) => { r.phase = 'creating'; r.next = STEPS.indexOf('add'); delete r.link })
+        await change(id, (r) => { r.phase = 'creating'; r.step = 'add'; delete r.link })
       }
       if (find(id)!.phase === 'creating') await pipeline(id, job)
       job.signal.throwIfAborted()
@@ -1439,7 +1473,7 @@ export function createEngine(deps: Deps) {
     if (rec.purpose === 'template') return rec.phase === 'failed' ? 'failed' : 'template'
     if (rec.phase === 'deleting') return 'deleting'
     if (rec.phase === 'failed') return 'failed'
-    if (rec.phase === 'creating') return STEPS[rec.next] === 'setup' ? 'setting up' : 'creating'
+    if (rec.phase === 'creating') return rec.step === 'setup' ? 'setting up' : 'creating'
     const entry = entryOf(rec)
     if (entry?.state === 'waking') return 'waking'
     if (rec.updating) return 'updating'
@@ -1464,7 +1498,7 @@ export function createEngine(deps: Deps) {
       steps: STEPS.flatMap((step) => rec.steps.filter((s) => s.step === step)),
       ...(rec.error ? { error: rec.error } : {}),
       warnings: [...Object.values(rec.warnings), ...(entryOf(rec)?.sleep?.problem ? [entryOf(rec)!.sleep!.problem!] : [])],
-      provider: rec.provider, ...(isOwned(rec) ? { owned: true } : {}),
+      provider: rec.provider, ...(isOwned(rec) ? { owned: true } : {}), ...(!isOwned(rec) && !rec.start && (isUnused(rec) || rec.vanished) ? { removable: true } : {}),
       ...(entryOf(rec) ? (entryOf(rec)!.thread ? { thread: entryOf(rec)!.thread } : {}) : rec.start ? { thread: rec.start } : {}),
       cost: rec.cost.seconds / 3600 * rate(rec.size),
       ...(rec.setup ? { setup: { state: rec.setup.state, at: rec.setup.at, ...(rec.setup.code !== undefined ? { code: rec.setup.code } : {}) } } : {}),
@@ -1522,7 +1556,7 @@ export function createEngine(deps: Deps) {
     if (!sizes.includes(of.size)) throw new RpcError('invalid_params', `No size ${of.size}: ${sizes.join(', ')}`)
     const source = await deps.superegoSource()
     kept.machines.push({
-      createdAt: Date.now(), phase: 'creating', next: 0, steps: [], attempt: 0,
+      createdAt: Date.now(), phase: 'creating', step: 'box', steps: [], attempt: 0,
       superegoWanted: source.commit, superegoSource: source.dir, superegoName: `${source.name}${source.warning ? `; ${source.warning}` : ''}`,
       commands: {}, warnings: {}, lastBusyAt: Date.now(), lanes: {}, cost: { seconds: 0 }, ...of,
     })
@@ -1534,8 +1568,7 @@ export function createEngine(deps: Deps) {
     r.phase = 'creating'
     r.attempt++
     delete r.error
-    const step = STEPS[r.next]
-    if (step) delete r.commands[step]
+    delete r.commands[r.step]
   })
 
   async function retry(id: string) {
@@ -1547,16 +1580,24 @@ export function createEngine(deps: Deps) {
     return { id }
   }
 
-  /** One that was never added, or never taken over: the core deletes the rest (`machine.delete`). */
+  /** Whether nothing was ever done there: a builder, or one that never got to be a machine. Any other has work to bring home. */
+  const isUnused = (rec: Rec) => rec.purpose === 'template' || (!rec.link && !rec.start && rec.phase !== 'ready')
+
+  /** One nothing was done on; the core puts away the rest (`machine.delete`), once it's taken over: never deleted as it is. */
   async function remove(id: string) {
     const rec = must(id)
     if (isOwned(rec)) throw new RpcError('owned', `${nameOf(rec)} is deleted by Superego, once what it has is home`)
     if (rec.start) throw new RpcError('a_start', 'Cancel it in its thread')
-    controllers.get(id)?.abort()
-    return exclusive(id, async () => {
+    if (!isUnused(rec)) {
+      const there = await providerOf(rec.provider).then((p) => rec.boxId ? p.get(rec.boxId) : null).catch(() => undefined)
+      if (there !== null) throw new RpcError('not_ready', rec.warnings.claim ?? `${nameOf(rec)} isn't taken over yet, so what it has can't be brought home first. ${notOwning}`)
+      // The provider has no such Box to show: its line and its record go, and nothing there is touched (one that's in
+      // another account is found left behind, once that's asked).
       if (rec.link && entryOf(rec)) await deps.host.remove(rec.link)
-      await erase(rec)
-    })
+      return drop(id)
+    }
+    controllers.get(id)?.abort()
+    return exclusive(id, () => erase(rec))
   }
 
   /** A kept one's Superego made the newest (or the checkout's), its daemon started again on it: while nothing works there. */
@@ -1617,8 +1658,13 @@ export function createEngine(deps: Deps) {
       machines: read.machines.map((m) => ({ ...m, provider: m.provider ?? 'cubicle' })),
       templates: read.templates.map((x) => ({ ...x, provider: x.provider ?? 'cubicle' })),
     }
-    for (const rec of kept.machines) if (rec.phase === 'creating' && rec.project && !rec.given) {
-      const head = await headOf(deps.git, rec.project.source).catch(() => undefined)
+    for (const rec of kept.machines) {
+      const { next, ...old } = rec as Rec & { next?: number }
+      if (!old.step) rec.step = STEPS_BEFORE[next ?? STEPS_BEFORE.length] ?? 'end'
+      delete (rec as { next?: number }).next
+      if (rec.phase === 'ready' || !rec.project || rec.given) continue
+      // What it was given, if it was already; else what the folder has now.
+      const head = rec.checkout ? { commit: rec.checkout, branch: rec.branch } : await headOf(deps.git, rec.project.source).catch(() => undefined)
       if (head) rec.given = { commit: head.commit, base: head.branch ?? 'main' }
     }
     // Cut short by the daemon stopping: the command goes on there, and says no more here.

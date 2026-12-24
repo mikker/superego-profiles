@@ -98,16 +98,17 @@ it('asks which environment a project’s VMs get, once, before anything’s made
 const model = (value: string, group: string) => ({ value, label: value, group, thinking: [] })
 const report = (more: Partial<Reported>): Reported => ({ provider: 'cubicle', environment: 'app', superego: 'aaa', keys: ['OPENROUTER_API_KEY'], at: 1, catalog: { models: [model('openrouter/opus', 'OpenRouter')], default: { model: 'openrouter/opus', thinking: 'medium' } }, ...more })
 
-it('knows a new one’s models from the last like it, else from what its keys are called, else not', () => {
+it('knows a new one’s models from the last like it, else gives what its keys are called for Superego to say', () => {
   const want = { provider: 'cubicle', environment: 'app', superego: 'aaa', keys: ['OPENROUTER_API_KEY'] }
-  expect(modelsOf([report({})], want)).toEqual({ from: 'machine', catalog: report({}).catalog, about: { OpenRouter: 'Key from the app environment' } })
-  // Another Superego, or keys changed since: worked out from the keys' names, of the models any reported.
-  const both = report({ environment: 'other', catalog: { models: [model('openrouter/opus', 'OpenRouter'), model('anthropic/opus', 'Anthropic')], default: { model: 'anthropic/opus', thinking: null } } })
-  expect(modelsOf([both, report({})], { ...want, superego: 'bbb' })).toEqual({ from: 'keys', catalog: { models: [model('openrouter/opus', 'OpenRouter')], default: { model: 'openrouter/opus', thinking: null } }, about: { OpenRouter: 'Key from the app environment' } })
-  expect(modelsOf([report({})], { ...want, keys: ['ANTHROPIC_API_KEY'] })).toBeUndefined()
-  expect(modelsOf([], want)).toBeUndefined()
+  const about = 'Key from the app environment'
+  expect(modelsOf([report({})], want)).toEqual({ from: 'machine', catalog: report({}).catalog, about: { OpenRouter: about } })
+  // Another Superego, its keys changed since, or none like it yet.
+  expect(modelsOf([report({})], { ...want, superego: 'bbb' })).toEqual({ env: ['OPENROUTER_API_KEY'], about })
+  expect(modelsOf([report({})], { ...want, keys: ['ANTHROPIC_API_KEY'] })).toEqual({ env: ['ANTHROPIC_API_KEY'], about })
+  // No environment, or one whose names can't be read.
   expect(modelsOf([report({})], { ...want, environment: null, keys: [] })).toBeUndefined()
-  expect(withReport([report({ at: 1 }), both], report({ at: 2 })).map((r) => r.at)).toEqual([2, 1])
+  expect(modelsOf([], { ...want, keys: null })).toBeUndefined()
+  expect(withReport([report({ at: 1 }), report({ environment: 'other' })], report({ at: 2 })).map((r) => r.at)).toEqual([2, 1])
 })
 
 it('keeps what a new one reported, for the next of its environment', async () => {
@@ -115,19 +116,24 @@ it('keeps what a new one reported, for the next of its environment', async () =>
   await w.daemon.until(() => Boolean(w.handle.place), 'the place')
   await w.daemon.dispatch('project.update', { id: w.project.id, settings: { [PROJECT.environment]: 'app' } })
   const place = w.handle.place!
-  expect(await place.describe({ cwd: w.app, project: w.project.id })).toEqual({ note: 'main as it is on this computer' })
+  expect(await place.describe({ cwd: w.app, project: w.project.id })).toEqual({ note: 'main as it is on this computer', models: { env: ['OPENROUTER_API_KEY'], about: 'Key from the app environment' } })
+  // Superego makes the menu of it.
+  const known = await w.daemon.dispatch<{ models?: { from: string; catalog: { models: { value: string }[] } } }>('place.describe', { place: 'cloud-machines.cubicle', cwd: w.app, project: w.project.id })
+  expect(known.models).toMatchObject({ from: 'keys' })
+  expect(known.models!.catalog.models.every((m) => m.value.startsWith('openrouter/'))).toBe(true)
   w.machines.answers['agent.models'] = () => ({ models: [model('openrouter/opus', 'OpenRouter')], default: { thinking: null } })
   const start = await w.start('m1')
   const { machine } = await place.prepare(start, fakeJob(start.id).job)
   w.machines.show(machine, [])
   let described: Awaited<ReturnType<typeof place.describe>> = {}
-  await w.daemon.until(async () => Boolean((described = await place.describe({ cwd: w.app, project: w.project.id })).models), 'known')
+  await w.daemon.until(async () => 'catalog' in ((described = await place.describe({ cwd: w.app, project: w.project.id })).models ?? {}), 'known')
   expect(described.models).toMatchObject({ from: 'machine', catalog: { models: [{ value: 'openrouter/opus' }] }, about: { OpenRouter: 'Key from the app environment' } })
   // Signed in there by hand since, it's no longer what a new one has.
   w.machines.answers['agent.models'] = () => ({ models: [model('openrouter/opus', 'OpenRouter'), model('openai/gpt', 'OpenAI')], default: { thinking: null } })
   await w.machines.core.wake(machine)
   await new Promise((r) => setTimeout(r, 200))
-  expect((await place.describe({ cwd: w.app, project: w.project.id })).models!.catalog.models).toHaveLength(1)
+  expect((await place.describe({ cwd: w.app, project: w.project.id })).models).toMatchObject({ catalog: { models: [{ value: 'openrouter/opus' }] } })
+  expect(described.models).toEqual((await place.describe({ cwd: w.app, project: w.project.id })).models)
 }, 30_000)
 
 it('puts off a kept machine’s deletion two days before, and says so when it can’t; a thread’s is only warned of', async () => {

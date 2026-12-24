@@ -137,9 +137,9 @@ export async function pinHostKey(host: string, publicKey: string, file = join(ho
 
 /** The Box-side scripts (box/), as sent: guarded runners with guard.sh before them. */
 const read = (name: string) => readFileSync(new URL(`./box/${name}`, import.meta.url), 'utf8')
-const GUARDED = new Set(['setup.sh', 'resume.sh'])
+const GUARDED = new Set(['setup.sh', 'resume.sh', 'quiet.sh', 'revive.sh'])
 export function scriptArgv(name: string, ...args: string[]): string[] {
-  if (name.endsWith('.py')) return ['python3', '-c', read(name), ...args]
+  if (name.endsWith('.py')) return ['python3', '-c', `${read('repo.py')}\n${read(name)}`, ...args]
   const text = GUARDED.has(name) ? `${read('guard.sh')}\n${read(name)}` : read(name)
   return ['bash', '-c', text, name, ...args]
 }

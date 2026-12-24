@@ -34,12 +34,16 @@ this extension makes them and answers for them: how one stands, start it, stop i
 - **Given up** (Cancel, Run on this computer), whatever was made for it goes. A create whose answer was lost is asked for again
   under its key, which finds the VM there is; until that's known, the start isn't over.
 - **Archived**, what it has comes home first: every branch and tag, commits on no branch, the base and `main` too, into this
-  computer's checkout. What isn't committed is asked about (stashes too): commit it, or let it go. A name taken here by
+  computer's checkout. What isn't committed is asked about (stashes too): commit it (what was staged as a commit of its own, under what's
+  in the folder), or let it go. A name taken here by
   other commits is asked about, never moved: a `main` with new commits there comes as `main-2`. Then everything there is
   stopped and it's looked at once more; anything new starts it over. Only then is it deleted.
 - **What isn't brought home**: files git ignores (`node_modules`, `config/master.key`), repositories outside the project's, and
-  anything beyond the checkout. A repository inside the checkout, or a submodule with work of its own, is named as one
-  that can't be. Schedules on a VM don't run while it sleeps.
+  anything beyond the checkout. What can't be
+  brought is asked about, never dropped: a repository inside the checkout or a submodule with work of its own (its other
+  branches and stashes too), a merge with conflicts, files git was told not to look at, large files git LFS keeps, and,
+  with no checkout here to take them, all its branches, whatever a remote was last known to have. Commits only a reflog
+  has, or only a remote's branches as fetched there, aren't. Schedules on a VM don't run while it sleeps.
 
 ## The Cloud machines page
 
@@ -58,7 +62,8 @@ with no checkout here are asked about).
 - **Left behind**: a VM with this extension's label that nothing here has a record of is stopped and listed, to be deleted.
 - **Labels**: every VM it makes carries `superego-cloud-machines=<this machine's id>`. It touches no other, nor a snapshot that
   isn't one of its templates. A key for another organization doesn't see them, and that isn't taken for their being gone.
-- Machines made before Superego ran them are taken over as it starts, each only if its VM carries its label.
+- Machines made before Superego ran them are taken over as it starts, each only if its VM carries its label. Until one is,
+  it can't be deleted from here: what's on it couldn't come home first.
 
 ## Project bootstrap (`.agents/setup`, `.agents/resume`)
 
@@ -118,9 +123,7 @@ ran a Superego daemon, so it holds no machine's identity):
 ## Not yet
 
 - A copied data folder (a restored backup) gives two daemons the same id: each would see the other's VMs as left behind.
-- The first VM's models aren't known before it's up, only Default: an extension can't read this computer's catalogue.
 - Setup that leaves changed files in the checkout has them asked about as the thread is archived.
-- What a setup started that systemd runs is stopped for the last look only on machines made from this version on.
 - `.amp/services.yaml` isn't read. No agent tools: spending and deleting are yours.
 
 ## Tests

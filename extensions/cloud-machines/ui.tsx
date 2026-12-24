@@ -126,6 +126,8 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
   const awake = m.shown === 'awake' || m.shown === 'setup failed'
   // One of a thread's own goes with its thread, archived there.
   const kept = !m.thread && !m.template
+  // One with something on it isn't deleted before it can be brought home: why not is said on its row.
+  const goes = kept && m.shown !== 'deleting' && (m.owned || m.removable)
   const thread = m.thread && m.link && !m.thread.startsWith('start.') ? { machine: m.link, thread: m.thread } : undefined
   return (
     <li className="cm-row">
@@ -146,9 +148,9 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
           <Menu.Popup align="end">
             <Menu.Item onClick={() => setOpen('log')}>Show log…</Menu.Item>
             {awake && m.project && <Menu.Item onClick={() => run(ACTIONS.setup)}>Run setup again</Menu.Item>}
-            {awake && kept && <Menu.Item onClick={() => run(ACTIONS.update)}>Update Superego</Menu.Item>}
-            {kept && m.shown !== 'deleting' && <Menu.Separator />}
-            {kept && m.shown !== 'deleting' && <Menu.Item onClick={() => setOpen('delete')}>Delete…</Menu.Item>}
+            {awake && kept && m.owned && <Menu.Item onClick={() => run(ACTIONS.update)}>Update Superego</Menu.Item>}
+            {goes && <Menu.Separator />}
+            {goes && <Menu.Item onClick={() => setOpen('delete')}>Delete…</Menu.Item>}
           </Menu.Popup>
         </Menu.Root>
       </div>

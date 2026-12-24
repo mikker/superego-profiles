@@ -48,12 +48,12 @@ it('brings home every branch, tag, detached tip and stash, and what isn’t comm
   expect(await at(home, 'show', `${branch}:staged.txt`)).toBe('staged')
   await expect(at(home, 'show', `${branch}:two.txt`)).rejects.toThrow()
   expect(await at(home, 'show', 'superego/lane:more.txt')).toBe('the lane’s too')
-  expect(await at(home, 'log', '-1', '--format=%s', branch)).toBe('Work in progress: Fix the dates')
+  expect(await at(home, 'log', '-2', '--format=%s', branch)).toBe('Work in progress: Fix the dates\nWork in progress, staged: Fix the dates')
   // This computer's own main is as it was: the VM's has another name here.
   expect(await at(home, 'rev-parse', 'main-2')).toBe(onMain)
   expect(await at(home, 'cat-file', '-t', 'heavy')).toBe('tag')
   expect(brought.ended).toMatchObject({ title: `${branch} is on this computer`, next: { cwd: home, options: { worktrees: { base: branch } } } })
-  expect(brought.ended.detail).toContain('3 commits.')
+  expect(brought.ended.detail).toContain('4 commits.')
   expect(await at(home, 'for-each-ref', 'refs/superego')).toBe('')
   // The last look: everything there stopped, and it's as it was brought.
   expect(await owner.print(machine, { last: true })).toBe(brought.print)
@@ -117,13 +117,13 @@ it('asks again when a file changes while the user is asked, and starts over when
   let asked = 0
   const job = fakeJob('job', {
     'files:': async () => {
-      // Another file appears, and the one asked about is something else, before the answer.
+      // Another file appears, and the one asked about is something else, before the answer: both are asked about again.
       if (asked++ === 0) { await writeFile(join(cwd, '.env'), 'SECRET=1'); await writeFile(join(cwd, 'draft.txt'), 'second') }
       return 'commit'
     },
   })
   const brought = await archive({}, job)
-  expect(job.said.asked.map((q) => q.items)).toEqual([['draft.txt'], ['.env']])
+  expect(job.said.asked.map((q) => q.items)).toEqual([['draft.txt'], ['.env', 'draft.txt']])
   expect(new Set(job.said.asked.map((q) => q.id)).size).toBe(2)
   expect(await at(home, 'show', `${branch}:draft.txt`)).toBe('second')
   expect(await owner.print(machine, { last: false })).toBe(brought.print)

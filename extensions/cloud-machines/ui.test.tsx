@@ -19,7 +19,7 @@ const MACHINES: MachineView[] = [
   { ...P, id: 'cm-2', name: 'Import a beta save', shown: 'asleep', owned: true, thread: '14', link: 'link-2', cost: 0.07, expiresAt: Date.now() + 11.5 * DAY },
   { ...P, id: 'cm-3', name: 'beefy', shown: 'setup failed', owned: true, link: 'link-3', cost: 0.412, warnings: ['.agents/setup exited 1'], setup: { state: 'failed', at: Date.now() - HOUR, code: 1 } },
   { ...P, id: 'cm-4', name: 'Tidy the sprite sheet', shown: 'creating', thread: 'start.9', cost: 0.002, steps: [{ step: 'box', state: 'done', at: 0 }, { step: 'superego', state: 'running', at: 0 }] },
-  { ...P, id: 'cm-5', name: 'scratch', shown: 'failed', cost: 0.004, error: 'Installing Superego failed: exited 1; its log says why', retry: 'create' },
+  { ...P, id: 'cm-5', name: 'scratch', shown: 'failed', removable: true, cost: 0.004, error: 'Installing Superego failed: exited 1; its log says why', retry: 'create' },
   { ...P, id: 'cm-6', name: 'spare', shown: 'asleep', owned: true, link: 'link-6', cost: 1.2, expiresAt: Date.now() + 9 * DAY },
 ]
 const OVERVIEW: Overview = {
@@ -110,6 +110,14 @@ it('deletes and updates only what’s kept; one of a thread’s goes with its th
   await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Delete')!)
   // As it was seen: kept, no thread's.
   expect(ran(home)).toContainEqual({ id: 'machine.delete', params: { id: 'link-3', thread: null } })
+})
+
+it('offers no way to delete one with work on it that isn’t taken over yet, saying why', async () => {
+  const why = 'old-one isn\'t taken over: its Box doesn’t carry its label'
+  await open({ ...OVERVIEW, machines: [{ ...P, id: 'cm-7', name: 'old-one', shown: 'awake', link: 'link-9', cost: 0, warnings: [why] }] })
+  expect(rowOf('old-one').textContent).toContain(why)
+  await press(button('More for old-one'))
+  expect([...document.querySelectorAll('[role="menuitem"]')].map((x) => x.textContent)).toEqual(['Show log…', 'Run setup again'])
 })
 
 it('draws how a kept one is being put away with Superego’s own row', async () => {

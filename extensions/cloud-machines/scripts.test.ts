@@ -209,6 +209,70 @@ echo "done"
   expect(r.ms).toBeLessThan(15_000)
 }, 20_000)
 
+  /** systemd as a script sees it: its units and what runs, a line each in ~/units; sudo, loginctl, and nobody killed. */
+  async function systemd(units: string, more = '') {
+    const bin = join(home, '.local', 'bin')
+    await mkdir(bin, { recursive: true })
+    await mkdir(join(home, '.superego-cloud'), { recursive: true })
+    await writeFile(join(home, 'units.txt'), units)
+    await writeFile(join(bin, 'sudo'), '#!/usr/bin/env bash\nexec "$@"\n', { mode: 0o755 })
+    await writeFile(join(bin, 'loginctl'), '#!/usr/bin/env bash\necho yes\n', { mode: 0o755 })
+    await writeFile(join(bin, 'python3'), '#!/usr/bin/env bash\necho quiet\n', { mode: 0o755 })
+    await writeFile(join(bin, 'superego'), '#!/usr/bin/env bash\necho []\n', { mode: 0o755 })
+    await writeFile(join(bin, 'systemctl'), `#!/usr/bin/env bash
+echo "$*" >> "$HOME/asked"
+${more}
+[[ $1 == --user ]] && exit 0
+case $1 in
+  list-units) sed 's/$/ loaded active running x/' "$HOME/units.txt" ;;
+  stop) sed -i "/^$2\$/d" "$HOME/units.txt" ;;
+  start) echo "$2" >> "$HOME/units.txt" ;;
+  is-active) for u in "$@"; do grep -qxF -- "$u" "$HOME/units.txt" && exit 0; done; exit 3 ;;
+esac
+exit 0
+`, { mode: 0o755 })
+    await writeFile(join(home, 'cgroup'), '0::/system.slice/cubicle-guest-daemon.service')
+    await claim()
+  }
+  const quiet = () => run(scriptArgv('quiet.sh'), { SUPEREGO_CLOUD_BOX: 'box-1', CLOUD_MACHINES_NO_SYSTEMD: '', CLOUD_MACHINES_CGROUP: join(home, 'cgroup') })
+  const uid = process.getuid?.()
+
+  it('15: the last look stops a setup’s services though no list of what ran before them was kept, and says when it can’t', async () => {
+    const units = `cubicle-guest-daemon.service\nssh.service\ndbus.service\nsystemd-journald.service\nuser@${uid}.service\npostgresql@15-main.service\ncron.service\ndocker.socket\n`
+    await systemd(units)
+    await rm(join(home, '.superego-cloud', 'units'), { force: true })
+    const r = await quiet()
+    expect(r.out).toContain('quiet')
+    expect(r.code).toBe(0)
+    expect((await readFile(join(home, 'units.txt'), 'utf8')).trim().split('\n')).toEqual(['cubicle-guest-daemon.service', 'ssh.service', 'dbus.service', 'systemd-journald.service'])
+    expect((await readFile(join(home, '.superego-cloud', 'stopped'), 'utf8')).trim().split('\n')).toEqual(['postgresql@15-main.service', 'cron.service', 'docker.socket'])
+    // What runs can't be listed; one that doesn't stop; the user's manager that doesn't.
+    for (const [more, says] of [
+      ['[[ $1 == list-units ]] && exit 1', "couldn't list"],
+      ['[[ $1 == stop && $2 == postgresql* ]] && exit 0', 'postgresql@15-main.service'],
+      [`[[ $1 == stop && $2 == user@* ]] && exit 0`, `user@${uid}.service`],
+    ] as const) {
+      await systemd(units, more)
+      const failed = await quiet()
+      expect(failed.code, says).toBe(1)
+      expect(failed.out).toContain(says)
+    }
+  }, 30_000)
+
+  it('15: what doesn’t start again is said, and tried again the next time, Superego back all the same', async () => {
+    await systemd('', '[[ $1 == start && $2 == postgresql* && -e $HOME/broken ]] && exit 1')
+    await writeFile(join(home, 'broken'), '')
+    await writeFile(join(home, '.superego-cloud', 'stopped'), 'postgresql@15-main.service\ncron.service\n')
+    const revive = () => run(scriptArgv('revive.sh'), { SUPEREGO_CLOUD_BOX: 'box-1' })
+    const r = await revive()
+    expect(r.code).toBe(0)
+    expect(r.out.trim().split('\n').at(-1)).toBe('not started: postgresql@15-main.service')
+    expect(await readFile(join(home, '.superego-cloud', 'stopped'), 'utf8')).toBe('postgresql@15-main.service\n')
+    await rm(join(home, 'broken'))
+    expect((await revive()).out.trim().split('\n').at(-1)).toBe('revived')
+    await expect(readFile(join(home, '.superego-cloud', 'stopped'))).rejects.toThrow()
+  }, 30_000)
+
   it('work.sh: a checkout pushed from a feature branch has that as its base, and someone logged in is counted', async () => {
   const repo = join(home, 'dev', 'app')
   await mkdir(repo, { recursive: true })

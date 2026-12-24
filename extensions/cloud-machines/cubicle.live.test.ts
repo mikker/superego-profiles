@@ -146,7 +146,7 @@ describe.skipIf(!key)('Cubicle, live', () => {
     const started = await on('sudo systemd-run --quiet --unit=cm-probe-system sleep 611; systemd-run --user --quiet --unit=cm-probe-user sleep 612; setsid sleep 613 > /dev/null 2>&1 < /dev/null & sleep 1; pgrep -af "[s]leep 61[123]"')
     say('started', started.stdout.trim())
     expect(started.stdout.trim().split('\n')).toHaveLength(3)
-    const quiet = await g().exec(box.id, scriptArgv('quiet.sh'), { timeoutSeconds: 60 })
+    const quiet = await g().exec(box.id, scriptArgv('quiet.sh'), { timeoutSeconds: 60, env: { SUPEREGO_CLOUD_BOX: box.id } })
     say('quiet.sh', { exit: quiet.exitCode, out: quiet.stdout })
     expect(quiet.exitCode).toBe(0)
     const left = await on('pgrep -af "[s]leep 61[123]" || echo none; echo ---; ps -o comm= -u "$(id -un)" | sort | uniq -c; echo ---; cat ~/.superego-cloud/stopped')
