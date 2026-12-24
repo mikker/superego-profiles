@@ -58,6 +58,7 @@ await mkdir(join(w.box(id).home, '.superego'), { recursive: true })
   // What its remote had when it was cloned is no proof it has it now.
   const quiet = fakeJob('job', { 'name:': 'other', 'nowhere:': 'delete' })
   const first = await run(quiet)
+  expect(quiet.said.asked[0]!.choices.map((c) => c.label)).toEqual(['Bring it as main-2', 'Keep it'])
   expect(quiet.said.asked.map((q) => q.title)).toEqual(['Not deleted: main is already a branch here, with other commits', 'This branch has nowhere to go here'])
   expect(first).toMatchObject({ checkouts: [{ checkout: w.app }], ended: { title: 'main-2 is on this computer' } })
   await git(elsewhere, 'checkout', '-q', '-b', 'only-there')

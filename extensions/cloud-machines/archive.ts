@@ -261,7 +261,7 @@ export async function bringHome(vm: Vm, git: Git, options: {
         await job.ask({
           // The name offered is in it: agreeing to one is agreeing to no other.
           id: `name:${key}:${name}:${other}:${commit}`, title: `Not ${options.kept ? 'deleted' : 'archived'}: ${name} is already a branch here, with other commits`, detail: 'The VM is kept.', failed: true,
-          choices: [{ id: 'other', label: `Bring it as ${other}`, style: 'primary' }, keep('Keep working')],
+          choices: [{ id: 'other', label: `Bring it as ${other}`, style: 'primary' }, keep(options.kept ? 'Keep it' : 'Keep working')],
         })
         name = remembered.names[key] = other
       }

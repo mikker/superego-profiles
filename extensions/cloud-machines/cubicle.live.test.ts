@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { API, cubicle } from './cubicle.ts'
 import { guarded } from './engine.ts'
 import { pinHostKey, scriptArgv } from './local.ts'
-import type { Box, Provider } from './provider.ts'
+import { ended, type Box, type Provider } from './provider.ts'
 import { LABEL } from './shared.ts'
 
 const key = process.env.CUBICLE_LIVE_KEY
@@ -206,6 +206,29 @@ describe.skipIf(!key)('Cubicle, live', () => {
     say('its key once it is deleted', (await g().create(spec)).state)
     expect(await c().list(labels)).toEqual([])
   }, 600_000)
+
+  it('2h. the basics install on fresh machines, six at once, each as soon as it runs: whatever apt of its own it’s at', async () => {
+    const one = async (n: number) => {
+      const fresh = await g().running((await g().create({ name: `${PREFIX}${run}-apt-${n}`, size: 'small', labels, idleSeconds: 1800, key: `live-${run}-apt-${n}` })).id)
+      const at = Date.now()
+      // As the pipeline does: claimed, then the basics at once.
+      await g().exec(fresh.id, scriptArgv('claim.sh', fresh.id))
+      const held = (await g().exec(fresh.id, ['bash', '-c', 'pgrep -af "[a]pt-get|[u]nattended|[c]loud-init" || echo none'])).stdout.trim()
+      const { id } = await g().run(fresh.id, scriptArgv('install-base.sh'), { timeoutSeconds: 1800 })
+      let out = ''
+      while (!ended((await g().command(fresh.id, id)).state)) {
+        for await (const chunk of g().output(fresh.id, id, Buffer.byteLength(out))) out += Buffer.from(chunk).toString()
+      }
+      const c = await g().command(fresh.id, id)
+      const said = { n, exit: c.exitCode, state: c.state, seconds: Math.round((Date.now() - at) / 1000), atWorkThen: held, waited: (out.match(/waiting for it/g) ?? []).length, locks: out.split('\n').filter((line) => /lock/i.test(line)).slice(0, 4) }
+      say(`fresh ${n}`, said)
+      if (c.exitCode !== 0) say(`fresh ${n}, its log’s end`, out.slice(-1500))
+      await g().remove(fresh.id)
+      return said
+    }
+    const all = await Promise.all([1, 2, 3, 4, 5, 6].map(one))
+    expect(all.map((x) => x.exit)).toEqual([0, 0, 0, 0, 0, 0])
+  }, 1_800_000)
 
   // 3. One Box left idle, its timer at 60 s.
   it('3. idle timer 60 s: an open ssh session with only keepalives; then one with traffic every 20 s', async () => {
