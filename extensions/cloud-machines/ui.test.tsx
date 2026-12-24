@@ -86,6 +86,8 @@ it('lists each machine by its thread or its name, how it stands and what it cost
   ])
   expect(rowOf('beefy').textContent).toContain('.agents/setup exited 1')
   expect(rowOf('scratch').textContent).toContain('Installing Superego failed: exited 1; its log says why')
+  // How many run, and cost: awake, its setup failed or not, and being made.
+  expect(document.querySelector('.psb-count, [class*="count"]')?.textContent).toBe('3')
   await look('page')
   for (const [name, does] of [['Fix the offline earnings', 'Sleep'], ['Import a beta save', 'Wake'], ['scratch', 'Retry']] as const) {
     await press([...rowOf(name).querySelectorAll('button')].find((b) => b.textContent === does)!)

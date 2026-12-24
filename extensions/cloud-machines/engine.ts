@@ -18,7 +18,7 @@ import { archiveOf, gather, type Copied } from './copies.ts'
 import { modelsOf, withReport, type Reported } from './models.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
-  KIND_ICON, LABEL, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
+  KIND_ICON, LABEL, METHODS, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type MachineNote, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
 } from './shared.ts'
 
 /** Where Superego is installed on a Box: apart from every project's checkout (one called Superego too). */
@@ -96,6 +96,8 @@ export type Rec = {
   work?: Work
   expiresAt?: number | null
   resumeCheckAt?: number
+  /** When .agents/resume last ran. */
+  resumedAt?: number
   /** Its models were read once, as it was new: what the next one like it will have. */
   reported?: boolean
   /** When it was last started and stopped to put its deletion off. */
@@ -214,7 +216,7 @@ export type Deps = {
   /** What new machines reported of their models, kept apart from the rest: it's long, and seldom changes. */
   models: { read(): Promise<Reported[]>; save(reports: Reported[]): Promise<void> }
   project(id: string): Promise<{ id: string; name: string; paths: string[] } | undefined>
-  publish(overview: Omit<Overview, 'configured'>): void
+  publish(overview: Omit<Overview, 'configured'>, notes: Record<string, MachineNote[]>): void
   problem(message: string): void
   timing: Timing
   signal: AbortSignal
@@ -337,7 +339,7 @@ export function createEngine(deps: Deps) {
   function publish() {
     if (publishing) return
     publishing = true
-    queueMicrotask(() => { publishing = false; if (!deps.signal.aborted) deps.publish(overview()) })
+    queueMicrotask(() => { publishing = false; if (!deps.signal.aborted) deps.publish(overview(), notes()) })
   }
   async function save() {
     publish()
@@ -803,6 +805,7 @@ export function createEngine(deps: Deps) {
 
   async function resume(rec: Rec) {
     if (!rec.project || !rec.boxId) return
+    await change(rec.id, (r) => { r.resumedAt = Date.now() })
     try {
       const ran = await exec(rec, scriptArgv('resume.sh', dirOf(rec), String(t.resumeWait)), { env: { SUPEREGO_CLOUD_BOX: rec.boxId }, timeoutSeconds: t.resumeWait + 20 })
       await heardResume(rec, ran.stdout)
@@ -1486,6 +1489,19 @@ export function createEngine(deps: Deps) {
     if (entry?.state === 'asleep') return 'asleep'
     if (rec.setup?.state === 'failed') return 'setup failed'
     return 'awake'
+  }
+
+  /** What each machine's thread should know of it, by the machine's id: none has none. */
+  function notes(): Record<string, MachineNote[]> {
+    const log = (rec: Rec, kind: string) => ({ method: METHODS.log, params: { id: rec.id, kind } })
+    return Object.fromEntries(kept.machines.flatMap((rec) => {
+      if (!rec.link || rec.phase !== 'ready') return []
+      const said: MachineNote[] = [
+        ...(rec.warnings.setup && rec.setup?.state === 'failed' ? [{ id: `setup:${rec.setup.at}`, title: rec.warnings.setup, detail: 'The VM is up without what it was to set up.', log: log(rec, 'setup') }] : []),
+        ...(rec.warnings.resume ? [{ id: `resume:${rec.resumedAt ?? 0}`, title: rec.warnings.resume, log: log(rec, 'resume') }] : []),
+      ]
+      return said.length ? [[rec.link, said]] : []
+    }))
   }
 
   function overview(): Omit<Overview, 'configured'> {

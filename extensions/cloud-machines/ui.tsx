@@ -363,9 +363,11 @@ export function Copies({ target, section }: SettingsComponentProps) {
   )
 }
 
+/** Those that run, and cost: whatever else is wrong with one. */
+const RUNS = new Set<Shown>(['creating', 'template', 'setting up', 'waking', 'updating', 'awake', 'setup failed'])
 function Count() {
   const overview = useValue<Overview>(useHome(), VALUE)
-  const awake = overview?.machines.filter((m) => m.shown === 'awake' || m.shown === 'setting up' || m.shown === 'creating').length ?? 0
+  const awake = overview?.machines.filter((m) => RUNS.has(m.shown)).length ?? 0
   return awake ? <>{awake}</> : null
 }
 

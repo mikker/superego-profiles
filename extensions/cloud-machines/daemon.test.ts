@@ -6,7 +6,7 @@ import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { testThread } from 'superego/testing'
-import { ACTIONS, LABEL } from './shared.ts'
+import { ACTIONS, LABEL, NOTES, type MachineNote } from './shared.ts'
 import { API_KEY, everythingSaid, flags, git, idle, MASTER_KEY, SETUP, sh, working, world } from './test-world.ts'
 
 it('makes a machine for a project: a labelled Box, Superego and the checkout pushed, setup run with the environment, the project joined; the key nowhere else', async () => {
@@ -92,6 +92,11 @@ it('leaves a machine whose setup failed usable, says so with the log and Run aga
   const { id } = await w.create({ saveTemplate: true, environment: undefined })
   const m = await w.until(id, (m) => m.shown === 'setup failed', 'setup failed')
   expect(m.warnings).toContain('.agents/setup exited 1')
+  // And for its thread: what a window reads by the machine's owner and its id.
+  const notes = await w.daemon.watch<Record<string, MachineNote[]>>(NOTES)
+  const note = notes.value[m.link!]![0]!
+  expect(note).toMatchObject({ id: expect.stringMatching(/^setup:/), title: '.agents/setup exited 1', detail: 'The VM is up without what it was to set up.' })
+  expect((await w.daemon.call<{ text: string }>(note.log!.method, note.log!.params)).text).toContain('The Rails master key is required')
   expect(m.steps.find((s) => s.step === 'project-template')).toMatchObject({ state: 'skipped' })
   expect(m.steps.find((s) => s.step === 'daemon')).toMatchObject({ state: 'done' })
   expect([...w.fake.snapshots.values()].map((s) => s.name)).toEqual([expect.stringMatching(/^sgcm-base-/)])
@@ -104,6 +109,7 @@ it('leaves a machine whose setup failed usable, says so with the log and Run aga
   await w.daemon.dispatch(ACTIONS.setup, { id })
   await w.until(id, (m) => m.shown === 'awake' && m.setup?.state === 'ok', 'set up')
   expect(w.fake.snapshots.size).toBe(1)
+  await notes.until((all) => !all[m.link!], 'nothing left to say')
 }, 30_000)
 
 it('never runs setup on a machine it didn’t make, and never touches a Box without its label', async () => {

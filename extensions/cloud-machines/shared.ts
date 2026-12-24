@@ -42,6 +42,15 @@ export type CopyRow = { key: string; title: string; detail: string; on: boolean;
 export const VALUE = 'cloud-machines.machines'
 export const PAGE = 'cloud-machines.page'
 
+/**
+ * What a machine's thread should know of it that doesn't stop it, by the machine's id: for the window to say in the
+ * thread, found by its owner's name alone (`<MachineEntry.owner>.notes`, this computer's value). `id`: this occurrence,
+ * so one put away stays so and the next is said. `log`: a method of this computer's answering `{ text }`, what it printed
+ * (which may hold a secret: shown to the user as they ask, kept nowhere).
+ */
+export const NOTES = 'cloud-machines.notes'
+export type MachineNote = { id: string; title: string; detail?: string; log?: { method: string; params: { id: string; kind: string } } }
+
 /** The label every Box it makes carries, its value this daemon's machine id: what it lists, sleeps and deletes by. */
 export const LABEL = 'superego-cloud-machines'
 export const RECORD_LABEL = 'superego-cloud-machine'
