@@ -59,8 +59,8 @@ with no checkout here are asked about).
 - **Deletion by Cubicle**: a machine asleep for 14 days is deleted there. A kept one is started and stopped again two days before
   (that gives it 14 more: checked live), if this computer is on. A thread's is not: its row counts down, and one with
   something to lose, or still starting or being archived, is warned about three days before.
-- **Said in the thread**: a setup or resume that failed doesn't stop a VM, so its thread is told: this computer's value
-  `cloud-machines.notes` has them by the machine's id (`{ id, title, detail?, log? }`), which a window finds by the machine's `owner`.
+- **A setup that failed** doesn't stop a VM: its thread says so above the message box, with its log, until you dismiss it or
+  it's run again. A kept machine's threads do for a day.
 - **Left behind**: a VM with this extension's label that nothing here has a record of is stopped and listed, to be deleted.
 - **Labels**: every VM it makes carries `superego-cloud-machines=<this machine's id>`. It touches no other, nor a snapshot that
   isn't one of its templates. A key for another organization doesn't see them, and that isn't taken for their being gone.

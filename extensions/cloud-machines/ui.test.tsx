@@ -156,6 +156,37 @@ it('asks before a template is rebuilt or deleted, and before what was left behin
   expect(ran(home)).toContainEqual({ id: ACTIONS.removeLeft, params: { box: 'b-9' } })
 })
 
+it('says in a VM’s own thread that its setup failed, with the log, until it’s dismissed; the next failure is said again', async () => {
+  const setup = (at: number) => ({ state: 'failed' as const, at, code: 1, said: '.agents/setup exited 1' })
+  const machines = (at: number): MachineView[] => [{ ...MACHINES[0]!, shown: 'setup failed', setup: setup(at) }, { ...MACHINES[2]!, setup: setup(at) }]
+  const home = fakeMachine({
+    id: 'local', label: 'mac', extensions: ['cloud-machines'], features: ['away', 'places'], values: { [VALUE]: { ...OVERVIEW, machines: machines(Date.now()) } as never },
+    threads: [testThread({ id: 'here', title: 'Here' })], methods: { [METHODS.log]: ({ id, kind }) => ({ text: `${id} ${kind}: pnpm: not found` }) },
+  })
+  const vm = fakeMachine({ id: 'link-1', label: 'Fix the offline earnings', entry: { owner: 'cloud-machines', kind: VM, thread: '12' }, threads: [testThread({ id: '12', title: 'Fix the offline earnings' }), testThread({ id: '13', title: 'A lane' })] })
+  const kept = fakeMachine({ id: 'link-3', label: 'beefy', entry: { owner: 'cloud-machines', kind: VM }, threads: [testThread({ id: '5', title: 'Any' })] })
+  ui$ = await mountUi({ extensions: [ui], machines: [home, vm, kept], window: true })
+  const said = async (machine: string, thread: string) => { await ui$!.select({ machine, thread }); await ui$!.settle(); return document.querySelector('.cm-note')?.textContent }
+  expect(await said('link-1', '12')).toBe('.agents/setup exited 1Show log')
+  await look('setup-failed')
+  await press(button('Show log'))
+  await ui$.until(() => body().includes('cm-1 setup: pnpm: not found'), 'its log')
+  await press([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Close')!)
+  // Not in a lane's, nor a thread's of this computer; in a kept one's, whichever.
+  expect(await said('link-1', '13')).toBeUndefined()
+  expect(await said('local', 'here')).toBeUndefined()
+  expect(await said('link-3', '5')).toBe('.agents/setup exited 1Show log')
+  await said('link-1', '12')
+  await press(button('Dismiss'))
+  expect(document.querySelector('.cm-note')).toBeNull()
+  await said('local', 'here')
+  expect(await said('link-1', '12')).toBeUndefined()
+  home.setValue(VALUE, { ...OVERVIEW, machines: machines(Date.now() + 1) } as never)
+  await ui$.until(() => document.querySelector('.cm-note') !== null, 'said again')
+  home.setValue(VALUE, { ...OVERVIEW, machines: [{ ...machines(0)[0]!, shown: 'awake', setup: { state: 'ok', at: 1 } }] } as never)
+  await ui$.until(() => document.querySelector('.cm-note') === null, 'gone once it ran')
+})
+
 it('says what it needs before there’s a key', async () => {
   const { page } = await open({ configured: false, machines: [], templates: [] })
   expect(page.text()).toContain('Needs a Cubicle API key.')

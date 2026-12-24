@@ -15,7 +15,7 @@ import { createEngine, EMPTY, TIMING, type Engine, type Host, type Kept, type Ti
 import { git as realGit, headOf, pinHostKey, releaseHere, superegoFromCheckout, superegoRelease, type Git, type SuperegoSource } from './local.ts'
 import type { Reported } from './models.ts'
 import type { Provider } from './provider.ts'
-import { about, ACTIONS, COPIES, KEY, KIND_ICON, METHODS, NOTES, OLD_PROJECT_SETTING, PROJECT, PROVIDER_NAMES, VALUE, type CopyRow, type Options, type Overview } from './shared.ts'
+import { about, ACTIONS, COPIES, KEY, KIND_ICON, METHODS, OLD_PROJECT_SETTING, PROJECT, PROVIDER_NAMES, VALUE, type CopyRow, type Options, type Overview } from './shared.ts'
 
 export const NO_KEY = 'Add your Cubicle API key in Settings → Cloud machines (an org key with write scope, from cubicle.sh).'
 
@@ -68,7 +68,6 @@ export default cloudMachinesExtension()
 function setup(superego: DaemonApi, options: CloudOptions) {
   const value = superego.value<Json>(VALUE, { configured: false, machines: [], templates: [] } satisfies Overview)
   const g = options.git ?? realGit
-  const notes = superego.value<Json>(NOTES, {})
   let configured = false
   let last: Omit<Overview, 'configured'> = { machines: [], templates: [] }
   const show = () => value.set({ configured, ...last } as unknown as Json)
@@ -220,7 +219,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     models: { read: async () => await reports.read() as unknown as Reported[], save: (all) => reports.save(all as unknown as Json) },
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
     owned: () => offerPlaces(),
-    publish: (overview, said) => { last = overview; show(); notes.set(said as unknown as Json) },
+    publish: (overview) => { last = overview; show() },
     problem: (words) => superego.problem(`cloud-machines: ${words}`),
     timing: { ...TIMING, ...options.timing },
     signal: superego.signal,

@@ -2,12 +2,12 @@
 // the templates; what was left behind; New…), and the rows of Settings' "Copied to new cloud VMs". A machine that belongs
 // to a thread is lived with in its thread: here it's named by it, slept and woken. A kept one is updated and deleted here
 // too. Waking and deleting are the core's (machine.wake, machine.delete); what's asked as one goes is drawn by
-// Superego's own row (MachineJob). Everything that spends or deletes is a consent action: only the user does it from here.
+// Superego's own row (MachineJob). In a machine's thread, one line: its setup failed. Everything that spends or deletes is a consent action: only the user does it from here.
 import { useEffect, useState } from 'react'
 import {
   Button, call, CloudIcon, ConfirmDialog, defineUiExtension, Dialog, DotsThreeIcon, Glyph, has, IconButton, MachineJob, Menu, MoonIcon, PaneMessage, Select, Switch, TextField,
-  useDispatch, useMachines, useMethod, useShell, useValue, WarningIcon,
-  type MachineEntry, type SettingsComponentProps,
+  useDispatch, useLocalState, useMachines, useMethod, useShell, useValue, WarningIcon, XIcon,
+  type MachineEntry, type SettingsComponentProps, type SlotProps,
 } from 'superego/ui'
 import {
   about, ACTIONS, COPIES, dollars, METHODS, PAGE, PROVIDER_NAMES, STEP_WORDS, VALUE,
@@ -363,6 +363,34 @@ export function Copies({ target, section }: SettingsComponentProps) {
   )
 }
 
+/** How long a failed setup is said in a kept machine's threads, whichever they are: it isn't theirs alone. */
+const SAID_FOR = DAY
+
+/** In a machine's own thread: its setup failed, which stops nothing, so nothing else would say so. Until it's put away, or run again. */
+export function SetupFailed({ machine, thread }: SlotProps['composer.above']) {
+  // Its lanes' threads are told by it.
+  const its = machine.owner === about.name && !thread.archived && (machine.thread === undefined || machine.thread === thread.id)
+  return its ? <SetupFailedOn machine={machine} own={machine.thread !== undefined} /> : null
+}
+function SetupFailedOn({ machine, own }: { machine: MachineEntry; own: boolean }) {
+  const home = useHome()
+  const m = useValue<Overview>(home, VALUE)?.machines.find((x) => x.link === machine.id)
+  /** The failure put away, by when it was: the next is said. For every window here, and all of the machine's threads. */
+  const [away, setAway] = useLocalState(`cloud-machines.setup.${machine.id}`, 0, { shared: true })
+  const [log, setLog] = useState(false)
+  const setup = m?.setup
+  if (!home || !m || setup?.state !== 'failed' || setup.at === away || (!own && Date.now() - setup.at > SAID_FOR)) return null
+  return (
+    <div className="cm-note" role="status">
+      <WarningIcon size={13} aria-hidden />
+      <span className="cm-note__said superego-selectable">{setup.said ?? '.agents/setup failed'}</span>
+      <Button variant="ghost" onClick={() => setLog(true)}>Show log</Button>
+      <IconButton variant="ghost" label="Dismiss" onClick={() => setAway(setup.at)}><XIcon size={13} aria-hidden /></IconButton>
+      {log && <Log machine={home} m={m} onClose={() => setLog(false)} />}
+    </div>
+  )
+}
+
 /** Those that run, and cost: whatever else is wrong with one. */
 const RUNS = new Set<Shown>(['creating', 'template', 'setting up', 'waking', 'updating', 'awake', 'setup failed'])
 function Count() {
@@ -377,6 +405,7 @@ export default defineUiExtension({
     superego.style(STYLES)
     superego.destination({ id: PAGE, label: 'Cloud machines', icon: <CloudIcon size={14} />, component: CloudMachines, count: Count })
     superego.settings(COPIES, Copies)
+    superego.slot('composer.above', SetupFailed)
   },
 })
 
@@ -404,6 +433,9 @@ const STYLES = `
 .cm-row__error { color: var(--superego-status-error-text); }
 .cm-row__warning { display: flex; align-items: baseline; gap: var(--superego-space-1); color: var(--superego-status-blocked-text); }
 .cm-row__warning > svg { flex: none; }
+.cm-note { display: flex; align-items: center; gap: var(--superego-space-2); padding: 0 var(--superego-space-1) 0 var(--superego-space-3); font-size: var(--superego-text-sm); color: var(--superego-muted); }
+.cm-note > svg { flex: none; }
+.cm-note__said { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-section { margin-top: 26px; }
 .cm-section__title { margin: 0 0 6px; font-size: var(--superego-text-sm); font-weight: 600; color: var(--superego-muted); }
 .cm-empty { margin: var(--superego-space-3) 0 0; color: var(--superego-muted); }
