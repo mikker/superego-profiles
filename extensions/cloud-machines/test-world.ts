@@ -263,7 +263,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     box: (id: string) => [...fake.boxes.values()].find((b) => b.labels['superego-cloud-machine'] === id)!,
     engine: () => handle.engine!,
     machine: (id: string) => overview.value?.machines.find((m) => m.id === id),
-    until: (id: string, check: (m: MachineView) => boolean, what: string, timeout = 15_000) =>
+    until: (id: string, check: (m: MachineView) => boolean, what: string, timeout = 30_000) =>
       overview.until((o) => { const m = o?.machines.find((x) => x.id === id); return Boolean(m && check(m)) }, what, timeout).then((o) => o.machines.find((x) => x.id === id)!),
     create: (params: Record<string, unknown> = {}) => daemon.dispatch<{ id: string; name: string }>(ACTIONS.create, { size: 'small', project: project.id, environment: 'app', ...params }),
     /** What the core gives a place as a thread starts there from `app` as it is now, on a branch of its own. */

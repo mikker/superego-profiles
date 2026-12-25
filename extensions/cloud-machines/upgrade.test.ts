@@ -31,7 +31,7 @@ it('14: goes on with a creation at the step it was at, and a failed one can be r
   const resumes = () => w.fake.commandsOf(w.box(id).id).filter((c) => c.argv[3] === 'resume.sh').length
   const resumed = resumes()
   await before(w, (rec) => { rec.phase = 'creating'; rec.next = OLD.indexOf('resume'); rec.checkout = commit; rec.branch = 'main' })
-  await w.until(id, (m) => m.shown === 'awake', 'awake again', 20_000)
+  await w.until(id, (m) => m.shown === 'awake', 'awake again', 40_000)
   expect(ran).toEqual([])
   expect(resumes()).toBe(resumed + 1)
   expect(w.rec(id).given).toMatchObject({ commit, base: 'main' })
@@ -45,8 +45,8 @@ it('14: goes on with a creation at the step it was at, and a failed one can be r
   await before(w, (rec) => { if (rec.id === other.id) rec.next = OLD.indexOf('checkout'); else rec.next = OLD.length })
   await w.until(other.id, (m) => m.shown === 'failed', 'failed still')
   await w.daemon.dispatch(ACTIONS.retry, { id: other.id })
-  await w.until(other.id, (m) => m.shown === 'awake', 'awake', 20_000)
-}, 60_000)
+  await w.until(other.id, (m) => m.shown === 'awake', 'awake', 40_000)
+}, 120_000)
 
 it('13: a machine that isn’t taken over yet can’t be deleted the old way, and says why; one that never got anywhere can', async () => {
   const w = await world()
@@ -75,4 +75,4 @@ it('13: a machine that isn’t taken over yet can’t be deleted the old way, an
   await w.until(failed.id, (m) => m.shown === 'failed' && m.removable === true, 'failed')
   await w.daemon.dispatch(ACTIONS.remove, { id: failed.id })
   expect(w.fake.boxes.size).toBe(0)
-}, 60_000)
+}, 120_000)

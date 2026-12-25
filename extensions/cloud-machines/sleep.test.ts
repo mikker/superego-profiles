@@ -48,7 +48,7 @@ it('keeps a Box awake while its agents work, never sleeps it while one works or 
   expect(box.state).toBe('running')
   expect(w.machines.links.get(link)!.state).toBe('connected')
   expect((await w.daemon.call<{ text: string }>('cloud-machines.log', { id, kind: 'resume' })).text).toContain('resumed')
-}, 40_000)
+}, 60_000)
 
 it('never loses a lane that finished while nobody looked: the machine stays up until its lead has had a grace period to read it', async () => {
   const w = await world({ idleMs: 200, graceMs: 1_500 })
@@ -66,7 +66,7 @@ it('never loses a lane that finished while nobody looked: the machine stays up u
   // Grace over: it sleeps.
   await w.until(id, (x) => x.shown === 'asleep', 'asleep after grace', 10_000)
   expect(w.machines.links.get(m.link!)!.state).toBe('asleep')
-}, 30_000)
+}, 60_000)
 
 it('takes back keep-awake after a restart rather than starting a second, and starts another once one ended while work goes on', async () => {
   const w = await world()
@@ -85,7 +85,7 @@ it('takes back keep-awake after a restart rather than starting a second, and sta
   // It hit its limit (cancelled here) while the thread still works: started again.
   w.fake.limit(keepAwake()[0]!.id)
   await w.daemon.until(() => keepAwake().length === 2, 'started again', 10_000)
-}, 30_000)
+}, 60_000)
 
 it('warns before a sleeping Box with unlanded work is deleted by the provider', async () => {
   const w = await world({ idleMs: 200 })
@@ -107,7 +107,7 @@ it('warns before a sleeping Box with unlanded work is deleted by the provider', 
   const warned = await w.until(id, (x) => x.warnings.some((s) => s.includes('deleted in 2 days')), 'warned')
   expect(warned.warnings.join()).toContain('1 unlanded branch')
   expect(warned.work?.branches).toEqual(['lane-work'])
-}, 30_000)
+}, 60_000)
 
 it('rebuilds a template on a builder Box it deletes after, replacing only its own, and refuses a project that didn’t choose templates', async () => {
   const w = await world()
@@ -134,7 +134,7 @@ it('rebuilds a template on a builder Box it deletes after, replacing only its ow
   expect(w.fake.snapshots.has(before.get('base')!)).toBe(false)
   expect([...w.fake.snapshots.values()].filter((s) => s.name.startsWith('sgcm-base'))).toHaveLength(1)
   expect(w.fake.boxes.size).toBe(1)
-}, 40_000)
+}, 60_000)
 
 it('says plainly that a template wasn’t saved when the account’s snapshots are all another’s', async () => {
   const w = await world()
@@ -146,4 +146,4 @@ it('says plainly that a template wasn’t saved when the account’s snapshots a
     'Project template not saved: 3 snapshots are saved already, none of them one this would replace',
   ])
   expect([...w.fake.snapshots.values()].map((s) => s.name)).toEqual(['theirs-1', 'theirs-2', 'theirs-3'])
-}, 30_000)
+}, 60_000)

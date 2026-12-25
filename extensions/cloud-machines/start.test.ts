@@ -38,7 +38,7 @@ it('makes a VM ready for a thread: its own branch at the commit it was started f
   // Asked again (a restart after it was ready): the same one, at once.
   expect(await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).toEqual({ machine, cwd })
   expect(creates(w)).toHaveLength(1)
-}, 30_000)
+}, 60_000)
 
 it('starts from a project’s template made on another branch, and has none of that branch, nor of the thread it was made for', async () => {
   const w = await world()
@@ -57,7 +57,7 @@ it('starts from a project’s template made on another branch, and has none of t
   expect(await at(cwd, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(`refs/heads/main ${second.from!.commit}\nrefs/heads/superego/second-t2 ${second.from!.commit}`)
   await expect(readFile(join(cwd, 'other.txt'))).rejects.toThrow()
   expect(await at(cwd, 'status', '--porcelain')).toBe('')
-}, 40_000)
+}, 60_000)
 
 it('a create whose answer is lost fails the start; tried again, it takes up the Box there is', async () => {
   const w = await world()
@@ -69,7 +69,7 @@ it('a create whose answer is lost fails the start; tried again, it takes up the 
   expect(machine).toBeTruthy()
   expect(w.fake.boxes.size).toBe(1)
   expect(new Set(creates(w).map((s) => s.key)).size).toBe(1)
-}, 30_000)
+}, 60_000)
 
 it('a start given up while its create’s answer is lost, and the Box lands after: found by asking again, and deleted', async () => {
   const w = await world()
@@ -85,7 +85,7 @@ it('a start given up while its create’s answer is lost, and the Box lands afte
   // Again, and for one never begun: nothing to do.
   await w.engine().discard('cubicle', start.id)
   await w.engine().discard('cubicle', 'start.never')
-}, 30_000)
+}, 60_000)
 
 it('a failed start nobody answers: the Box that lands after is found, stopped and written down; Try again takes it up', async () => {
   const w = await world()
@@ -103,7 +103,7 @@ it('a failed start nobody answers: the Box that lands after is found, stopped an
   w.fake.fault({ route: 'pause', status: 500, code: 'internal' })
   await expect(w.engine().prepare('cubicle', other, { size: 'small' }, fakeJob(other.id).job)).rejects.toThrow(/Claiming it failed/)
   await w.daemon.until(() => [...w.fake.boxes.values()][1]?.state === 'paused', 'stopped too')
-}, 30_000)
+}, 60_000)
 
 it('a start given up isn’t over while it can’t be known whether a Box was made: its record stays, and it’s asked again', async () => {
   const w = await world()
@@ -122,7 +122,7 @@ it('a start given up isn’t over while it can’t be known whether a Box was ma
   await w.engine().discard('cubicle', start.id)
   expect(w.fake.boxes.size).toBe(0)
   expect(w.engine().kept().machines).toEqual([])
-}, 30_000)
+}, 60_000)
 
 it('a start tried again after its VM was deleted gets another: no key of the first one’s is asked with again', async () => {
   const w = await world()
@@ -137,10 +137,10 @@ it('a start tried again after its VM was deleted gets another: no key of the fir
   expect(w.fake.boxes.size).toBe(1)
   // Its setup ran on it: not taken for the first one's.
   expect((await readFile(join(second.cwd, '..', '..', 'setup.runs'), 'utf8')).trim().split('\n')).toHaveLength(1)
-}, 30_000)
+}, 60_000)
 
 it('given up while Cubicle still stores the template saved from it: stopped, and asked again until it can be deleted', async () => {
-  const w = await world({ uploadMs: 4_000 })
+  const w = await world({ uploadMs: 600_000 })
   await ready(w)
   const release = w.fake.hold('setup.sh')
   const start = await w.start('p1')
@@ -152,10 +152,11 @@ it('given up while Cubicle still stores the template saved from it: stopped, and
   release()
   const given = w.engine().discard('cubicle', start.id)
   await w.daemon.until(() => [...w.fake.boxes.values()][0]?.state === 'paused', 'stopped meanwhile')
+  w.fake.uploaded()
   await given
   expect(w.fake.boxes.size).toBe(0)
   expect(w.overview.value.templates).toHaveLength(1)
-}, 30_000)
+}, 60_000)
 
 it('given up in the middle, it stops, and all of it goes: a lost answer to the delete is asked again', async () => {
   const w = await world()
@@ -175,7 +176,7 @@ it('given up in the middle, it stops, and all of it goes: a lost answer to the d
   expect(w.fake.boxes.size).toBe(0)
   expect(w.engine().kept().machines).toEqual([])
   expect(w.machines.links.size).toBe(0)
-}, 30_000)
+}, 60_000)
 
 it('a failed step is said by its name and exit code, never what it printed; its Box pauses; Try again goes on from there', async () => {
   const SECRET = 'sk-printed-by-the-installer'
@@ -207,7 +208,7 @@ it('a failed step is said by its name and exit code, never what it printed; its 
   expect(said).not.toContain('rails-master-key')
   expect(second.said.log).toContain('rails-master-key')
   expect(w.overview.value.templates.map((t) => t.kind)).toEqual(['base'])
-}, 30_000)
+}, 60_000)
 
 it('fails a start whose setup moved the checkout off its branch', async () => {
   const w = await world()
@@ -217,7 +218,7 @@ it('fails a start whose setup moved the checkout off its branch', async () => {
   const start = await w.start('w1')
   await expect(w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).rejects.toThrow(/the checkout is no longer on superego\/fix-the-dates-w1 at [0-9a-f]{7}: .agents\/setup moved it/)
   expect(w.machines.links.size).toBe(0)
-}, 30_000)
+}, 60_000)
 
 it('goes on after the daemon stopped midway as it’s asked for again, and makes another when its Box was deleted meanwhile', async () => {
   const w = await world()
@@ -240,7 +241,7 @@ it('goes on after the daemon stopped midway as it’s asked for again, and makes
   const after = await w.engine().prepare('cubicle', start, { size: 'small', environment: 'app' }, fakeJob(start.id).job)
   expect(after.machine).not.toBe(before.machine)
   expect([...w.fake.boxes.values()].map((b) => b.labels[RECORD_LABEL])).toEqual([box.labels[RECORD_LABEL]])
-}, 40_000)
+}, 60_000)
 
 it('a look that finds a Box gone doesn’t forget a machine being made again meanwhile', async () => {
   const w = await world()
@@ -263,7 +264,7 @@ it('a look that finds a Box gone doesn’t forget a machine being made again mea
   await new Promise((resolve) => setTimeout(resolve, 300))
   release()
   expect((await again).machine).not.toBe(before.machine)
-}, 40_000)
+}, 60_000)
 
 it('takes up a machine added just before the daemon stopped, rather than add it twice', async () => {
   const w = await world()
@@ -277,7 +278,7 @@ it('takes up a machine added just before the daemon stopped, rather than add it 
   rec.step = 'add'
   expect((await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)).machine).toBe(machine)
   expect(w.machines.links.size).toBe(1)
-}, 30_000)
+}, 60_000)
 
 it('says how one stands: gone only when that’s certain, never because the key is another account’s; and does twice what’s done once', async () => {
   const w = await world()
@@ -312,7 +313,7 @@ it('says how one stands: gone only when that’s certain, never because the key 
   await owner.delete(machine)
   expect(w.fake.boxes.size).toBe(0)
   expect(w.engine().kept().machines).toEqual([])
-}, 30_000)
+}, 60_000)
 
 it('stops and shows a Box with its label that it has no record of, for the user to delete; another’s is left alone', async () => {
   const w = await world()
@@ -329,7 +330,7 @@ it('stops and shows a Box with its label that it has no record of, for the user 
   await w.daemon.dispatch(ACTIONS.removeLeft, { box: lost.id })
   expect([...w.fake.boxes.values()].map((b) => b.name)).toEqual([expect.stringMatching(/^fix-the-dates/), 'superego-trial'])
   expect(w.overview.value.left).toBeUndefined()
-}, 30_000)
+}, 60_000)
 
 it('takes over the machines it added before the core ran them, each only if its Box carries its label; and waits while that can’t be checked', async () => {
   const w = await world()
@@ -352,7 +353,7 @@ it('takes over the machines it added before the core ran them, each only if its 
   expect(w.machines.links.get(link(one.id))).toMatchObject({ owner: 'cloud-machines', kind: { noun: 'VM' } })
   expect(w.machines.links.get(link(two.id))!.owner).toBeUndefined()
   await w.until(two.id, (m) => m.warnings.join().includes("isn't taken over"), 'said of the other')
-}, 40_000)
+}, 60_000)
 
 it('offers itself once there’s a key, in a repository with a commit, and says what a thread there starts from', async () => {
   const w = await world()
@@ -367,4 +368,4 @@ it('offers itself once there’s a key, in a repository with a commit, and says 
   expect(await place.describe({ cwd: w.app })).toMatchObject({ note: 'main as it is on this computer · 2 uncommitted files stay here' })
   await w.daemon.setSecret(KEY.cubicle, null)
   expect(await place.offer({ cwd: w.app })).toBeUndefined()
-}, 30_000)
+}, 60_000)

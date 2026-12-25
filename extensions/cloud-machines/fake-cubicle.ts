@@ -398,7 +398,7 @@ export async function fakeCubicle(options: FakeOptions) {
       if (idem) keys.set(`snap:${idem}`, id)
       if (options.uploadMs) {
         uploading.set(box.id, s.name)
-        setTimeout(() => uploading.delete(box.id), snapshotMs + options.uploadMs)
+        setTimeout(() => uploading.delete(box.id), snapshotMs + options.uploadMs).unref()
       }
       if (snapshotMs) {
         busy.add(box.id)
@@ -477,6 +477,8 @@ export async function fakeCubicle(options: FakeOptions) {
       gates.set(script, new Promise<void>((resolve) => { release = resolve }))
       return () => { gates.delete(script); release() }
     },
+    /** Every snapshot is stored by now. */
+    uploaded() { uploading.clear() },
     /** The key is another account's from now: none of these Boxes is seen by it. */
     setAccount(id: string) { account = id },
     setMaxSnapshots(max: number | null) { maxSnapshots = max },
