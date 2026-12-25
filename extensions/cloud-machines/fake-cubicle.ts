@@ -10,6 +10,7 @@
 // snapshot is pending a while, and the Box is `409 box_busy` meanwhile; a reused Idempotency-Key with another body is
 // `409 idempotency_conflict`; `fault()` makes the next call to a route fail as Cubicle can (`503 capacity`).
 import { spawn, type ChildProcess } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -149,7 +150,7 @@ export async function fakeCubicle(options: FakeOptions) {
   const gates = new Map<string, Promise<void>>()
   const sizes = options.sizes ?? ['small', 'default']
   /** `down`: nothing answers. `refuseReplay`: a create asked for again under its key is refused so. */
-  const state: { down: boolean; /** Which requests fail (500), by their path; or are never answered. */ broken?: (method: string, path: string) => 'fails' | 'hangs' | undefined; /** Waited for before a request is answered. */ slow?: (method: string, path: string) => Promise<void>; refuseReplay?: { status: number; code: string } } = { down: false }
+  const state: { down: boolean; /** An account whose paused Boxes are kept for good. */ noExpiry?: boolean; /** Which requests fail (500), by their path; or are never answered. */ broken?: (method: string, path: string) => 'fails' | 'hangs' | undefined; /** Waited for before a request is answered. */ slow?: (method: string, path: string) => Promise<void>; refuseReplay?: { status: number; code: string } } = { down: false }
   let account = 'org-1'
   let maxSnapshots = options.maxSnapshots === undefined ? 3 : options.maxSnapshots
 
@@ -193,7 +194,9 @@ export async function fakeCubicle(options: FakeOptions) {
 
   async function runCommand(c: FakeCommand, box: FakeBox, env: Record<string, string>, timeoutSeconds: number) {
     c.state = 'running'
-    const name = c.argv[0] === 'bash' && c.argv[1] === '-c' ? c.argv[3] ?? '' : ''
+    // A Python one has no name of its own there: told by its text.
+    const python = c.argv[0] === 'python3' ? Object.keys(scripts).find((s) => s.endsWith('.py') && c.argv[2]?.endsWith(readFileSync(new URL(`./box/${s}`, import.meta.url), 'utf8'))) : undefined
+    const name = c.argv[0] === 'bash' && c.argv[1] === '-c' ? c.argv[3] ?? '' : python ?? ''
     const gate = gates.get(name)
     if (gate) await gate
     if (c.state !== 'running') return
@@ -202,7 +205,7 @@ export async function fakeCubicle(options: FakeOptions) {
       c.stop = new AbortController()
       const timer = setTimeout(() => { c.stop?.abort(); finish(c, 'timeout', null, `timed out after ${timeoutSeconds}s`) }, timeoutSeconds * 1000)
       try {
-        finish(c, 'complete', await script(box, c.argv.slice(4), (text) => emit(c, text), { env: envOf(box, env), signal: c.stop.signal }))
+        finish(c, 'complete', await script(box, c.argv.slice(python ? 3 : 4), (text) => emit(c, text), { env: envOf(box, env), signal: c.stop.signal }))
       } catch (error) {
         emit(c, String(error))
         finish(c, 'complete', 1)
@@ -382,7 +385,8 @@ export async function fakeCubicle(options: FakeOptions) {
       stopCommands(box.id, 'Box paused')
       box.state = 'paused'
       const expiresAt = new Date(Date.now() + 14 * 24 * 3600_000).toISOString()
-      if (options.expiryMs) setTimeout(() => { if (box.state === 'paused') box.expiresAt = expiresAt }, options.expiryMs)
+      if (state.noExpiry) box.expiresAt = null
+      else if (options.expiryMs) setTimeout(() => { if (box.state === 'paused') box.expiresAt = expiresAt }, options.expiryMs)
       else box.expiresAt = expiresAt
       return json(res, 200, boxJson(box))
     }

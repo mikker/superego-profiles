@@ -10,7 +10,7 @@ import { spawnGroup } from 'superego'
 
 export type Git = {
   /** `args` run in `cwd`: stdout, or a throw with what git said. */
-  run(cwd: string, args: string[], options?: { timeoutMs?: number }): Promise<string>
+  run(cwd: string, args: string[], options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<string>
 }
 
 /** Plain git, each run a process group stopped at its deadline (an ssh that never answers). */
@@ -19,6 +19,7 @@ export const git: Git = {
     return new Promise((resolve, reject) => {
       // Else it's git itself that's said to be missing.
       if (!existsSync(cwd)) return reject(new Error(`the folder ${cwd} isn't there any more`))
+      if (options.signal?.aborted) return reject(options.signal.reason as Error)
       const group = spawnGroup('git', args, {
         cwd, stdio: ['ignore', 'pipe', 'pipe'],
         env: {
@@ -34,9 +35,12 @@ export const git: Git = {
       group.child.stderr?.on('data', (d) => { err += d })
       // Its output read to the end, as well as the group gone.
       const closed = new Promise<void>((done) => group.child.on('close', () => done()))
-      const timer = setTimeout(() => { void group.stop() }, options.timeoutMs ?? 10 * 60_000)
+      const stop = () => { void group.stop() }
+      const timer = setTimeout(stop, options.timeoutMs ?? 10 * 60_000)
+      options.signal?.addEventListener('abort', stop, { once: true })
       void Promise.all([group.exited, closed]).then(([{ code, stopped }]) => {
         clearTimeout(timer)
+        options.signal?.removeEventListener('abort', stop)
         if (code === 0 && !stopped) resolve(out.trim())
         else reject(new Error(`git ${args[0]} failed${stopped ? ' (timed out)' : ''}: ${(err || out).trim().split('\n').filter((line) => !line.startsWith('remote:')).slice(-4).join(' ')}`))
       })

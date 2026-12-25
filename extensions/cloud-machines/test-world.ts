@@ -3,15 +3,17 @@
 // half of it (the machines it adds, asleep and awake; the threads a machine shows). Creation step by step, setup and its
 // failure, templates, retry and delete, sleep and wake, finished lanes, daemon restarts, and where the key goes.
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach } from 'vitest'
 import { testDaemon, testThread, type TestDaemon } from 'superego/testing'
-import { RpcError, type JobHandle, type JobQuestion, type MachineEntry, type MachineKind, type MachineOwner, type PlaceSpec, type PlaceStart, type ThreadInfo } from 'superego'
+import { RpcError, type Brought, type JobHandle, type JobQuestion, type MachineEntry, type MachineKind, type MachineOwner, type PlaceSpec, type PlaceStart, type ThreadInfo } from 'superego'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine, Host } from './engine.ts'
+import { git as realGit, scriptArgv, type Git } from './local.ts'
 import type { GitHubDeps } from './github.ts'
 import { fakeCubicle, type FakeCubicle } from './fake-cubicle.ts'
 import { ACTIONS, KEY, LABEL, VALUE, type MachineView, type Overview } from './shared.ts'
@@ -200,6 +202,18 @@ export const installGh: FakeCubicle['scripts'][string] = async (box) => {
   return 0
 }
 
+/** The last look as a Box is paused: what's there compared as the real one does, and whatever a test says still runs there (~/busy). */
+export const still: FakeCubicle['scripts'][string] = async (box, [line, , ...names], say) => {
+  if (line === 'let-go') { await rm(join(box.home, 'held'), { force: true }); return 0 }
+  const busy = await readFile(join(box.home, 'busy'), 'utf8').catch(() => '')
+  const [command, ...args] = scriptArgv('inventory.py', ...names)
+  const { stdout } = await sh(command!, args, { env: { ...process.env, HOME: box.home } })
+  const same = createHash('sha256').update(stdout.trim()).digest('hex') === line
+  if (!busy && same) await writeFile(join(box.home, 'held'), 'yes')
+  say(busy ? `busy: ${busy}\n` : same ? 'same\n' : 'other\n')
+  return 0
+}
+
 export type World = Awaited<ReturnType<typeof world>>
 const worlds: { close(): Promise<void> }[] = []
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
@@ -232,6 +246,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
       'activate.sh': async (box) => { await writeFile(join(box.home, 'daemon.installed'), 'yes'); return 0 },
       // What only a Debian machine has to stop: here, whatever a test says it does.
       'quiet.sh': async (box) => { await writeFile(join(box.home, 'stilled'), 'yes'); return 0 },
+      'still.py': still,
       'revive.sh': async (box) => { await rm(join(box.home, 'stilled'), { force: true }); return 0 },
       ...options.scripts,
     },
@@ -239,13 +254,14 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
   const superegoRepo = await repo({ 'package.json': '{"packageManager": "pnpm@12.14.0"}' })
   const app = await repo({ 'README.md': '# app', '.agents/setup': SETUP, '.agents/resume': '#!/usr/bin/env bash\necho resumed\n', '.gitignore': 'config/master.key\n' }, ['.agents/setup', '.agents/resume'])
   const machines = fakeHost(fake)
-  const handle: { engine?: Engine; place?: PlaceSpec; readFails?: () => void } = {}
+  /** `git`: this computer's, as the extension runs it: a test may have it do otherwise. */
+  const handle: { engine?: Engine; place?: PlaceSpec; readFails?: () => void; git: Git } = { git: { run: (...args) => realGit.run(...args) } }
   const knownHosts = options.knownHosts ?? join(await mkdtemp(join(tmpdir(), 'cm-ssh-')), 'known_hosts')
   const extension = cloudMachinesExtension({
     superegoUrl: superegoRepo,
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
-    host: machines.host, knownHosts,
-    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, removeTries: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
+    host: machines.host, knownHosts, git: handle.git,
+    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, removeTries: 100, signMs: 500, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     ...(options.github ? { github: options.github } : {}),
     engine: (e) => { handle.engine = e },
     place: (spec) => { handle.place = spec },
@@ -295,6 +311,9 @@ export const commit = async (dir: string, name: string, text = name) => {
   return at(dir, 'rev-parse', 'HEAD')
 }
 
+/** What an archive of a VM that's up answers. */
+export const awake = (brought: Brought | 'start') => { if (brought === 'start') throw new Error('it asked for a VM that is up'); return brought }
+
 /** A VM made for a thread, its checkout there and what the core would ask of it. */
 export async function vm(id: string, options: Parameters<typeof world>[0] = {}) {
   const w = await world(options)
@@ -305,7 +324,7 @@ export async function vm(id: string, options: Parameters<typeof world>[0] = {}) 
   const { machine, cwd } = await w.engine().prepare('cubicle', start, { size: 'small' }, fakeJob(start.id).job)
   const { owner } = w.engine()
   const archive = (answers: Parameters<typeof fakeJob>[1] = {}, job = fakeJob('job', answers)) =>
-    owner.archive({ machine, thread: idle('12'), threads: [idle('12')] }, job.job)
+    owner.archive({ machine, thread: idle('12'), threads: [idle('12')] }, job.job).then(awake)
   return { w, start, machine, cwd, owner, archive, home: w.app, branch: start.branch! }
 }
 export const has = (home: string, sha: string) => at(home, 'for-each-ref', '--count=1', '--contains', sha, 'refs/heads', 'refs/tags').catch(() => '')

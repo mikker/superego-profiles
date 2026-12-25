@@ -9,6 +9,9 @@
 //
 // It may be run again from its top at any point (a question's answer comes to another run of it), so it takes up what's
 // done from the VM and the checkout as they are, and from what it wrote down (`Remembered`).
+// As a VM goes to sleep the same is got ready for (`packHome`): its inventory, and every commit it has fetched into refs of
+// this extension's own here. While it sleeps nothing there changes, so an archive then works by that (`packedVm`), asking
+// the same questions, and needs the VM only to commit something there (`NeedsVm`).
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,9 +46,16 @@ export type Vm = {
   inventory(): Promise<Inventory>
   /** The commit each worktree named is at after; or that one wasn't as it was said to be, and nothing's to be made of the rest. */
   handOver(plan: HandOver): Promise<{ made: Record<string, string | null> } | { changed: string }>
-  /** Where git reaches a repository there. */
-  url(dir: string): string
+  /** Where git finds a repository's refs: at a `url` there, or, `under` a name of ours in the checkout here, as they were brought. */
+  source(dir: string): { url: string; under?: string }
+  /** It sleeps: this is what it went to sleep with. */
+  asleep?: true
 }
+
+/** What a VM went to sleep with: its inventory, and the checkout here that holds the commits of each repository there. */
+export type Pack = { every: boolean; line: string; inventory: Inventory; repos: { dir: string; checkout?: string }[] }
+/** It takes the VM itself: something's to be committed there. */
+export class NeedsVm extends Error {}
 
 const sha = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 /** The print of what's there: its projects, its refs, worktrees and stashes by commit, its files not committed by their contents. */
@@ -57,6 +67,18 @@ const looseOf = (inventory: Inventory) => inventory.repos.flatMap((repo) => [
 ])
 const hashOf = (inventory: Inventory) => sha(looseOf(inventory).map((x) => 'file' in x ? [x.repo.dir, x.tree.path, x.file] : [x.repo.dir, x.stash]))
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** Commits that are on no branch there: a worktree's with none out, one a merge half done has, a stash's. */
+const tipsOf = (repo: Repo, stashes: boolean) => [...new Set([
+  ...repo.trees.flatMap((t) => [...(t.head && !t.branch ? [t.head] : []), ...t.pending]),
+  ...(stashes ? repo.stashes.map((s) => s.commit) : []),
+])]
+const otherRefs = (repo: Repo) => repo.refs.filter((r) => !/^refs\/(heads|tags)\//.test(r.name))
+/** What git's to fetch of a repository, `out` for what's on no branch there: from its own names, or `under` one of ours, to under another. */
+const specsOf = (repo: Repo, out: boolean, under: string | undefined, to: string) => [
+  `${under ?? 'refs'}/heads/*:${to}/heads/*`, `${under ?? 'refs'}/tags/*:${to}/tags/*`, ...(out ? [`${under ?? 'refs/superego'}/out/*:${to}/out/*`] : []),
+  ...otherRefs(repo).map((r) => `${under ? `${under}/other/${r.name.slice('refs/'.length)}` : r.name}:${to}/other/${r.name.slice('refs/'.length)}`),
+].map((spec) => `+${spec}`)
+const FETCH = ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules']
 const SHOWN = 100
 const ROUNDS = 5
 const ZERO = '0'.repeat(40)
@@ -75,7 +97,7 @@ export async function bringHome(vm: Vm, git: Git, options: {
   const keep = (label: string) => ({ id: 'cancel', label, cancel: true as const })
 
   for (let round = 0; round < ROUNDS; round++) {
-    job.step(round ? 'Looking at it again: something changed there' : 'Looking at what’s there')
+    if (!vm.asleep) job.step(round ? 'Looking at it again: something changed there' : 'Looking at what’s there')
     let now = await vm.inventory()
     job.signal.throwIfAborted()
 
@@ -101,6 +123,7 @@ export async function bringHome(vm: Vm, git: Git, options: {
       if (agreed) stashes = agreed.stashes
       else if (await job.ask(question(loose, hashOf(now), options.kept)) === 'commit') {
         stashes = true
+        if (vm.asleep) throw new NeedsVm('Something is to be committed there')
         job.step('Committing what isn’t committed')
         const made = await vm.handOver({
           message: `Work in progress: ${options.title}`, staged: `Work in progress, staged: ${options.title}`, out: [],
@@ -115,16 +138,12 @@ export async function bringHome(vm: Vm, git: Git, options: {
       }
     }
 
-    // Commits that are on no branch there: a worktree's with none out, a stash's, one a merge half done has.
-    const tips = (repo: Repo) => [...new Set([
-      ...repo.trees.flatMap((t) => [...(t.head && !t.branch ? [t.head] : []), ...t.pending]),
-      ...(stashes ? repo.stashes.map((s) => s.commit) : []),
-    ])]
+    const tips = (repo: Repo) => tipsOf(repo, stashes)
     const commits = new Map<string, string[]>()
     const brought: { place: Place; branch: string; commit: string; own: boolean }[] = []
     const places = new Map<string, Place>()
     for (const repo of now.repos) places.set(repo.dir, await options.placeOf(repo.dir, now))
-    if (now.repos.some((r) => tips(r).length)) await vm.handOver({ message: '', staged: '', commit: [], out: now.repos.filter((r) => !r.missing).map((r) => ({ dir: r.dir, commits: tips(r) })) })
+    if (!vm.asleep && now.repos.some((r) => tips(r).length)) await vm.handOver({ message: '', staged: '', commit: [], out: now.repos.filter((r) => !r.missing).map((r) => ({ dir: r.dir, commits: tips(r) })) })
     for (const repo of now.repos) {
       if (repo.missing) continue
       const place = places.get(repo.dir)!
@@ -198,11 +217,9 @@ export async function bringHome(vm: Vm, git: Git, options: {
     await clear()
     const done: { place: Place; branch: string; commit: string; own: boolean }[] = []
     try {
-      const other = repo.refs.filter((r) => !/^refs\/(heads|tags)\//.test(r.name))
-      await git.run(checkout, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', vm.url(repo.dir), ...[
-        `refs/heads/*:${space}/heads/*`, `refs/tags/*:${space}/tags/*`, ...(tips.length ? [`refs/superego/out/*:${space}/out/*`] : []),
-        ...other.map((r) => `${r.name}:${space}/other/${r.name.slice('refs/'.length)}`),
-      ].map((spec) => `+${spec}`)])
+      const other = otherRefs(repo)
+      const { url, under } = vm.source(repo.dir)
+      await git.run(checkout, [...FETCH, url, ...specsOf(repo, tips.length > 0, under, space)])
       const short = (r: Ref) => r.name.replace(/^refs\/(heads|tags)\//, '')
       const stem = place.own ?? place.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
       for (const tag of repo.refs.filter((r) => r.name.startsWith('refs/tags/'))) {
@@ -288,6 +305,72 @@ export async function bringHome(vm: Vm, git: Git, options: {
       detail: [count ? `${plural(count, 'commit')}.` : '', rest.length ? `Here too: ${rest.map((b) => b.branch).join(', ')}.` : ''].filter(Boolean).join(' '),
       next: { cwd: at!, options: { worktrees: { base: first.branch } } },
     }
+  }
+}
+
+// ---------------------------------------------------------------- as it goes to sleep
+
+/** Where what a VM (its record's id) went to sleep with is kept in a checkout here: apart from every branch and tag. */
+const heldBy = (id: string) => `refs/superego/asleep/${id}`
+const heldOf = (id: string, dir: string) => `${heldBy(id)}/${sha(dir).slice(0, 12)}`
+const refsUnder = async (git: Git, checkout: string, under: string) =>
+  new Map((await git.run(checkout, ['for-each-ref', '--format=%(objectname) %(refname)', `${under}/`])).split('\n').filter(Boolean).map((line) => [line.slice(line.indexOf(' ') + 1 + under.length + 1), line.slice(0, line.indexOf(' '))]))
+/** What must be held of a repository, by its name under `heldOf`. */
+const wantedOf = (repo: Repo) => new Map([
+  ...repo.refs.map((r): [string, string] => [/^refs\/(heads|tags)\//.test(r.name) ? r.name.slice('refs/'.length) : `other/${r.name.slice('refs/'.length)}`, r.object]),
+  ...tipsOf(repo, true).map((tip, n): [string, string] => [`out/${n}`, tip]),
+])
+const alike = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([name, at]) => b.get(name) === at)
+
+/**
+ * All that's on a VM brought here as it goes to sleep, asking nothing and touching no branch or tag here: its inventory,
+ * and every commit in refs of ours. What's here already from the last time isn't fetched again. `holding`: told of each
+ * checkout before anything's written there. A checkout gone, a ref that didn't come: a throw, and there's no pack.
+ */
+export async function packHome(vm: Vm, git: Git, { id, every, placeOf, holding, signal }: {
+  id: string; every: boolean; signal: AbortSignal
+  placeOf(dir: string, inventory: Inventory): Promise<Place>
+  holding(checkout: string): Promise<void>
+}, { inventory, line }: { inventory: Inventory; line: string }): Promise<Pack> {
+  const repos: Pack['repos'] = []
+  for (const repo of inventory.repos) {
+    signal.throwIfAborted()
+    const checkout = repo.missing ? undefined : (await placeOf(repo.dir, inventory)).checkout
+    repos.push({ dir: repo.dir, ...(checkout ? { checkout } : {}) })
+    // Nowhere to go here: asked about as it's put away.
+    if (!checkout) continue
+    const under = heldOf(id, repo.dir)
+    const wanted = wantedOf(repo)
+    if (alike(await refsUnder(git, checkout, under), wanted)) continue
+    await holding(checkout)
+    const tips = tipsOf(repo, true)
+    if (tips.length) await vm.handOver({ message: '', staged: '', commit: [], out: [{ dir: repo.dir, commits: tips }] })
+    else await clearUnder(git, checkout, `${under}/out`)
+    signal.throwIfAborted()
+    // By itself, with nobody waiting: no hook of the user's runs for it, nor a clean-up of their repository.
+    await git.run(checkout, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.hooksPath=/dev/null', ...FETCH, '--prune', vm.source(repo.dir).url, ...specsOf(repo, tips.length > 0, undefined, under)], { signal })
+    if (!alike(await refsUnder(git, checkout, under), wanted)) throw new Error('something changed there as it was brought here')
+  }
+  return { every, line, inventory, repos }
+}
+
+async function clearUnder(git: Git, checkout: string, under: string) {
+  for (const name of (await refsUnder(git, checkout, under)).keys()) await git.run(checkout, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '-d', `${under}/${name}`])
+}
+/** What was held here of a VM (`packHome`), let go of. */
+export const letGoOf = (git: Git, checkout: string, id: string) => clearUnder(git, checkout, heldBy(id))
+
+/** A VM as it was packed, for `bringHome` while it sleeps: undefined when what was brought isn't all here any more, or its checkout is another. */
+export async function packedVm(pack: Pack, git: Git, id: string, placeOf: (dir: string, inventory: Inventory) => Promise<Place>): Promise<Vm | undefined> {
+  for (const repo of pack.inventory.repos) {
+    if (repo.missing) continue
+    const { checkout } = await placeOf(repo.dir, pack.inventory)
+    if (checkout !== pack.repos.find((r) => r.dir === repo.dir)?.checkout) return undefined
+    if (checkout && !alike(await refsUnder(git, checkout, heldOf(id, repo.dir)), wantedOf(repo))) return undefined
+  }
+  return {
+    asleep: true, inventory: async () => structuredClone(pack.inventory), source: (dir) => ({ url: '.', under: heldOf(id, dir) }),
+    handOver: async () => { throw new NeedsVm('It sleeps') },
   }
 }
 

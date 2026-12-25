@@ -15,7 +15,7 @@ import { RpcError, type JobHandle, type Json, type MachineArchive, type MachineE
 import { ended, ProviderError, type Box, type Command, type NewBox, type Provider, type Size } from './provider.ts'
 import { QUESTION, type Asking } from './github.ts'
 import { githubHelper, headOf, identityOf, originOf, push, scriptArgv, setupHashAt, type Git, type SuperegoSource } from './local.ts'
-import { bringHome, printOf, type HandOver, type Inventory, type Place, type Remembered, type Vm } from './archive.ts'
+import { bringHome, letGoOf, NeedsVm, packedVm, packHome, printOf, type HandOver, type Inventory, type Pack, type Place, type Remembered, type Vm } from './archive.ts'
 import { archiveOf, gather, type Copied } from './copies.ts'
 import { modelsOf, withReport, type Reported } from './models.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
@@ -25,6 +25,9 @@ import {
 
 /** Where Superego is installed on a Box: apart from every project's checkout (one called Superego too). */
 export const SUPEREGO_DIR = '.superego-cloud/superego'
+
+/** How long Superego there may be held still for a last look before it's paused: past what the core gives a stop. A pause takes up to a minute. */
+const HELD_SECONDS = 400
 
 export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'copies', 'github', 'daemon', 'add', 'resume', 'discard']
 
@@ -118,6 +121,14 @@ export type Rec = {
   every?: boolean
   /** Everything there was stopped for the last look (box/quiet.sh): starting it brings that back. */
   stilled?: boolean
+  /** The checkouts here with refs of ours that hold what it went to sleep with (archive.ts): let go of as it goes. */
+  holds?: string[]
+  /** Superego there was held still for a last look as it was paused (box/still.py): let go again as it's started. */
+  held?: boolean
+  /** Its provider gave its last sleep no sign (`slept`): it isn't packed for the next, until one is seen. */
+  unsigned?: boolean
+  /** What it had, by its inventory's hash, when that couldn't all be brought here in time: not tried again as it is. */
+  tooMuch?: string
   told?: string[]
   /** The repositories besides its own the user gave it GitHub access to, each a project's (a kept one's); and what git and gh there were set up with last, hashed. */
   github?: { project: string; repository: string }[]
@@ -189,6 +200,8 @@ export type Timing = {
   /** A Box that can't be deleted yet: how often it's asked again, and how many times (within the core's 5 minutes). */
   removeAgainMs: number
   removeTries: number
+  /** How long after a pause its sign (when the Box would be deleted) may take to show. */
+  signMs: number
   /** How long a snapshot may stay pending. */
   snapshotMs: number
   /** Nothing working this long, it sleeps: unset, the idle setting's minutes (a test's shorter). */
@@ -197,7 +210,7 @@ export type Timing = {
 export const TIMING: Timing = {
   tickMs: 30_000, graceMs: 10 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
   keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, linkMs: 60_000, expiryWarnMs: 3 * 24 * 3600_000, refreshMs: 2 * 24 * 3600_000, refreshAgainMs: 3600_000,
-  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000, removeAgainMs: 10_000, removeTries: 24,
+  landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000, removeAgainMs: 10_000, removeTries: 24, signMs: 5_000,
 }
 
 export type Deps = {
@@ -328,6 +341,8 @@ export function createEngine(deps: Deps) {
   const modelled = new Set<string>()
   /** Machines being added: asked about by the core before their ids are written down. */
   const adding = new Set<Promise<unknown>>()
+  /** What's being brought here as a machine goes to sleep, by its record: over before its Box is paused. */
+  const packing = new Map<string, Promise<unknown>>()
   /** Being archived: up until it asks something, or is done. */
   const archiving = new Set<string>()
   /** The job each record's making is followed by, while it is. */
@@ -827,6 +842,11 @@ export function createEngine(deps: Deps) {
   async function drop(id: string) {
     unwatch(id)
     await letGo(id)
+    for (const checkout of find(id)?.holds ?? []) {
+      await letGoOf(deps.git, checkout, id).catch((error) => {
+        console.error(`cloud-machines: what ${checkout} held for a machine that's gone: ${message(error)}`)
+      })
+    }
     kept.machines = kept.machines.filter((m) => m.id !== id)
     await save()
     await deps.logs.drop(id).catch((error) => console.error(`cloud-machines: removing its logs: ${message(error)}`))
@@ -1256,6 +1276,7 @@ export function createEngine(deps: Deps) {
       if (b.state === 'asleep' && stateOf(rec.id) === 'asleep') r.sleptAt ??= now
       if (b.state === 'running') r.cost.seconds += span / 1000
       r.expiresAt = b.expiresAt
+      if (b.expiresAt) delete r.unsigned
       r.boxState = b.state
       r.account ??= account
       delete r.warnings.gone
@@ -1444,6 +1465,7 @@ export function createEngine(deps: Deps) {
       const b = await until(signal, stands(rec, p))
       if (!b) throw new RpcError('gone', `The VM is gone (deleted at ${p.name})`)
       if (b.state !== 'running') await until(signal, p.start(b.id).catch((error) => { throw new Error(plain(error)) }))
+      if (rec.held) letSuperegoGo(rec)
       if (rec.stilled) {
         const ran = await until(signal, exec(rec, scriptArgv('revive.sh'), { log: 'create', env: { SUPEREGO_CLOUD_BOX: rec.boxId! } }))
         const failed = /^not started: (.+)$/m.exec(ran.stdout)?.[1]
@@ -1456,17 +1478,26 @@ export function createEngine(deps: Deps) {
       }
       await change(rec.id, (r) => { r.lastBusyAt = Date.now(); r.boxState = 'running' })
     },
-    async stop(link: string, { signal }: Limit = {}) {
+    async stop(link: string, { signal }: Limit = {}, pack?: Json) {
       const rec = await named(link)
+      // Nothing of ours reaches for it once it's paused: Cubicle's gateway would start it.
+      await packing.get(rec.id)
       // First: the machine may not stop, or its provider not say so.
       await until(signal, letGo(rec.id))
       const p = await providerOf(rec.provider)
       const at = Date.now()
       const b = await until(signal, stands(rec, p))
-      if (b && b.state !== 'asleep') await until(signal, p.pause(b.id))
+      const looked = Date.now()
+      const same = pack !== undefined && b?.state === 'running' && await stillAs(rec, pack as Pack, signal)
+      if (b && b.state !== 'asleep') {
+        await until(signal, p.pause(b.id)).catch((error) => { if (rec.held) letSuperegoGo(rec); throw error })
+      }
+      // Longer, and Superego there was let go before it was paused, for all that's known.
+      const sleep = same && Date.now() - looked < (HELD_SECONDS - 10) * 1000 ? await signOf(p, b!.id, signal) : undefined
       // What was read of its work as it was put to sleep is what it sleeps with; so it still is after a start and stop
       // in which nothing ran (`machines.refresh`).
-      await change(rec.id, (r) => { r.sleptAt = r.readSince ?? r.sleptAt ?? at; delete r.readSince; r.boxState = 'asleep' })
+      await change(rec.id, (r) => { r.sleptAt = r.readSince ?? r.sleptAt ?? at; delete r.readSince; r.boxState = 'asleep'; if (same && !sleep) r.unsigned = true })
+      return sleep ? { sleep } : undefined
     },
     async started(link: string) {
       const rec = await named(link)
@@ -1485,26 +1516,51 @@ export function createEngine(deps: Deps) {
       await until(signal, letGo(rec.id))
       await until(signal, (async () => { await destroy(rec, await providerOf(rec.provider)); await drop(rec.id) })())
     },
+    async pack(at: MachineArchive, { signal }: { signal: AbortSignal }): Promise<Json | undefined> {
+      const rec = await named(at.machine)
+      if (rec.phase !== 'ready' || !rec.boxId || rec.unsigned) return undefined
+      const work = (async () => {
+        const every = !at.thread
+        const there = await lookThere(rec, every, signal)
+        if (rec.tooMuch === there.line) return undefined
+        try {
+          const pack = await packHome(vmOf(rec, signal), deps.git, {
+            id: rec.id, every, signal, placeOf: (dir, inventory) => placeOf(rec, dir, inventory),
+            holding: (checkout) => change(rec.id, (r) => { r.holds = [...new Set([...r.holds ?? [], checkout])] }),
+          }, there)
+          if (rec.tooMuch) await change(rec.id, (r) => { delete r.tooMuch })
+          return pack as unknown as Json
+        } catch (error) {
+          // Its time ran out (not the user writing to it): it would again.
+          if (signal.aborted && !deps.signal.aborted && (signal.reason as { kind?: string })?.kind === 'owner') await change(rec.id, (r) => { r.tooMuch = there.line })
+          throw error
+        }
+      })()
+      const over = work.then(() => {}, () => {})
+      packing.set(rec.id, over)
+      try { return await work } finally { if (packing.get(rec.id) === over) packing.delete(rec.id) }
+    },
+    /** When its Box would be deleted: Cubicle sets that anew at each pause, to the millisecond, and takes it off at each start. */
+    async slept(link: string, { signal }: Limit = {}): Promise<string | undefined> {
+      const rec = await until(signal, named(link))
+      return signIn(await until(signal, stands(rec, await providerOf(rec.provider))))
+    },
     async archive(at: MachineArchive, job: JobHandle) {
       const rec = await named(at.machine)
       archiving.add(rec.id)
       try {
         // Of a kept one, every project there is; the last look is of the same.
         await change(rec.id, (r) => { r.leaving = true; r.every = !at.thread; r.archive ??= { names: {}, brought: {} } })
-        const p = await providerOf(rec.provider)
-        return await bringHome({
-          inventory: () => inventory(rec, job.signal),
-          handOver: async (plan: HandOver) => {
-            await p.write(rec.boxId!, '.superego-cloud/hand-over.json', Buffer.from(JSON.stringify(plan)))
-            const said = JSON.parse(await read(rec, 'committing there', scriptArgv('hand-over.py'), 10 * 60, job.signal)) as Awaited<ReturnType<Vm['handOver']>> | { error: string }
-            if ('error' in said) throw new Error(said.error)
-            return said
-          },
-          url: (dir) => deps.host.gitUrl(box(rec), dir),
-        }, deps.git, {
+        const pack = at.pack as unknown as Pack | undefined
+        const vm = pack ? pack.every === !at.thread ? await packedVm(pack, deps.git, rec.id, (dir, inventory) => placeOf(rec, dir, inventory)) : undefined : vmOf(rec, job.signal)
+        if (!vm) return 'start' as const
+        return await bringHome(vm, deps.git, {
           id: rec.id, title: nameOf(rec), kept: !at.thread, placeOf: (dir, inventory) => placeOf(rec, dir, inventory), remembered: rec.archive!,
           save: (remembered) => change(rec.id, (r) => { r.archive = remembered }),
         }, job)
+      } catch (error) {
+        if (error instanceof NeedsVm) return 'start' as const
+        throw error
       } finally {
         archiving.delete(rec.id)
       }
@@ -1528,12 +1584,70 @@ export function createEngine(deps: Deps) {
   } satisfies MachineOwner
 
   /** What's there, now: its own project's repository; of a kept one that's leaving, every project's, as that list is now too. */
-  async function inventory(rec: Rec, signal?: AbortSignal): Promise<Inventory> {
-    const args = [...(rec.every ? ['--projects'] : []), ...(rec.project ? [dirOf(rec)] : [])]
-    if (!args.length) return { repos: [] }
-    const said = JSON.parse(await read(rec, 'looking at what’s there', scriptArgv('inventory.py', ...args), 10 * 60, signal)) as Inventory | { error: string }
+  const inventory = async (rec: Rec, signal?: AbortSignal) => (await lookThere(rec, rec.every ?? false, signal)).inventory
+  const inventoryArgs = (rec: Rec, every: boolean) => [...(every ? ['--projects'] : []), ...(rec.project ? [dirOf(rec)] : [])]
+  /** `line`: the hash of what it said, as it said it (box/still.py compares it with what's there then). */
+  async function lookThere(rec: Rec, every: boolean, signal?: AbortSignal): Promise<{ inventory: Inventory; line: string }> {
+    const args = inventoryArgs(rec, every)
+    if (!args.length) return { inventory: { repos: [] }, line: createHash('sha256').update('{"repos": []}').digest('hex') }
+    const line = (await read(rec, 'looking at what’s there', scriptArgv('inventory.py', ...args), 10 * 60, signal)).trim()
+    const said = JSON.parse(line) as Inventory | { error: string }
     if ('error' in said) throw new Error(said.error)
-    return said
+    return { inventory: said, line: createHash('sha256').update(line).digest('hex') }
+  }
+  const vmOf = (rec: Rec, signal: AbortSignal): Vm => ({
+    inventory: () => inventory(rec, signal),
+    handOver: async (plan: HandOver) => {
+      await (await providerOf(rec.provider)).write(rec.boxId!, '.superego-cloud/hand-over.json', Buffer.from(JSON.stringify(plan)))
+      const said = JSON.parse(await read(rec, 'committing there', scriptArgv('hand-over.py'), 10 * 60, signal)) as Awaited<ReturnType<Vm['handOver']>> | { error: string }
+      if ('error' in said) throw new Error(said.error)
+      return said
+    },
+    source: (dir) => ({ url: deps.host.gitUrl(box(rec), dir) }),
+  })
+
+  /**
+   * Whether all there is as it was packed, with nothing running that could change it: Superego there is held still for it
+   * until it's paused. One that can't be told isn't: it sleeps all the same, and is woken to be put away.
+   */
+  async function stillAs(rec: Rec, pack: Pack, signal?: AbortSignal): Promise<boolean> {
+    await until(signal, lettingGo.get(rec.id) ?? Promise.resolve())
+    // Written down first: whatever becomes of this, it's let go as it's started.
+    await change(rec.id, (r) => { r.held = true })
+    try {
+      const said = (await until(signal, exec(rec, scriptArgv('still.py', pack.line, String(HELD_SECONDS), ...inventoryArgs(rec, pack.every)), { timeoutSeconds: 45 }))).stdout.trim()
+      if (said === 'same') return true
+      await change(rec.id, (r) => { delete r.held })
+      await log(rec, 'create', `Asleep, and to be woken before it's put away: ${said === 'other' ? 'something changed there as it went to sleep' : said.replace(/^busy: /, 'still running there: ')}`)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      console.error(`cloud-machines: a last look at ${rec.name} as it goes to sleep: ${message(error)}`)
+    }
+    return false
+  }
+  const lettingGo = new Map<string, Promise<void>>()
+  /** Superego there is let go by itself within a moment of waking: this is for when it wasn't. Nobody waits for it, but the next look. */
+  function letSuperegoGo(rec: Rec) {
+    const going = (async () => {
+      try {
+        await exec(rec, scriptArgv('still.py', 'let-go'))
+        await change(rec.id, (r) => { delete r.held })
+      } catch (error) { if (!deps.signal.aborted) console.error(`cloud-machines: letting Superego on ${rec.name} go on: ${message(error)}`) }
+    })().finally(() => { if (lettingGo.get(rec.id) === going) lettingGo.delete(rec.id) })
+    lettingGo.set(rec.id, going)
+  }
+  /** The sign of the sleep a Box is in, if it's in one. */
+  const signIn = (b: Box | null) => b?.state === 'asleep' && !b.failure && b.expiresAt ? String(b.expiresAt) : undefined
+  /** Of the pause that has just been: shown within a second or so, and sooner than it could be started and paused again. */
+  async function signOf(p: Provider, id: string, signal?: AbortSignal): Promise<string | undefined> {
+    const end = Date.now() + t.signMs
+    for (;;) {
+      const b = await until(signal, p.get(id)).catch((error) => { if (signal?.aborted) throw error; return undefined })
+      if (b !== undefined && b?.state !== 'asleep') return undefined
+      const sign = signIn(b ?? null)
+      if (sign || Date.now() > end) return sign
+      await sleep(Math.min(t.pollMs, 250), undefined, signal ? { signal } : {})
+    }
   }
 
   /** What a repository there is, and the checkout here that takes its commits: where it came from, else its project's folder. */

@@ -1,5 +1,5 @@
 # What git has in a repository on this machine, read without writing anything, not even its index: put before
-# inventory.py and hand-over.py as they're sent. Whatever can't be read ends it, saying where: what isn't known to be
+# inventory.py, still.py and hand-over.py as they're sent. Whatever can't be read ends it, saying where: what isn't known to be
 # there would be lost without a word.
 import hashlib, json, os, stat, subprocess, sys
 
@@ -203,3 +203,37 @@ def large(repo):
 
 def whole(repo):
     return {'refs': refs(repo), 'trees': trees(repo), 'stashes': stashes(repo), 'large': large(repo)}
+
+
+def projects():
+    path = os.path.join(HOME, '.superego', 'projects.json')
+    try:
+        with open(path) as f:
+            return [{'id': p['id'], 'name': p.get('name') or os.path.basename((p.get('paths') or ['?'])[0]), 'paths': p.get('paths') or []} for p in json.load(f)['projects']]
+    except FileNotFoundError:
+        return []
+    except (ValueError, KeyError, TypeError):
+        raise SystemExit(f"couldn't read {path}: it isn't as Superego writes it")
+
+
+def of(name):
+    repo = os.path.join(HOME, name)
+    if not there(repo):
+        return {'dir': name, 'missing': True, 'refs': [], 'trees': [], 'stashes': [], 'large': []}
+    # Not whatever repository its folder is in.
+    if not there(os.path.join(repo, '.git')):
+        raise SystemExit(f"couldn't read {repo}: it isn't a git repository any more")
+    return {'dir': name, **whole(repo)}
+
+
+def inventory(names):
+    """All of the repositories named, as one line of JSON (inventory.py): the same line for as long as all of it's the same."""
+    said = {}
+    if names[:1] == ['--projects']:
+        said['projects'] = projects()
+        folders = [os.path.relpath(p, HOME) if (p + '/').startswith(HOME + '/') else p for project in said['projects'] for p in project['paths']]
+        names = list(dict.fromkeys(names[1:] + folders))
+        # A project's folder that's no repository has nothing git keeps: said, so it isn't taken for nothing.
+        said['plain'] = [n for n in names if there(os.path.join(HOME, n)) and not there(os.path.join(HOME, n, '.git'))]
+        names = [n for n in names if n not in said['plain']]
+    return json.dumps({**said, 'repos': [of(name) for name in names]}, sort_keys=True)

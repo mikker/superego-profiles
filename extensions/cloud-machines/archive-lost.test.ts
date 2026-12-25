@@ -3,7 +3,7 @@
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { commit, fakeJob, git, repo, vm, world, type World } from './test-world.ts'
+import { awake, commit, fakeJob, git, repo, vm, world, type World } from './test-world.ts'
 
 it('says what can’t be read, and what can’t be committed; never as if there were nothing', async () => {
   const { machine, cwd, owner, archive } = await vm('u1')
@@ -54,7 +54,7 @@ it('a kept machine: every project’s branches there, each to its checkout here;
 await mkdir(join(w.box(id).home, '.superego'), { recursive: true })
   await writeFile(join(w.box(id).home, '.superego', 'projects.json'), JSON.stringify({ projects: [{ id: w.project.id, paths: [there] }, { id: 'p-other', name: 'Other', paths: [elsewhere] }] }))
   const { owner } = w.engine()
-  const run = (job: ReturnType<typeof fakeJob>) => owner.archive({ machine: m.link!, threads: [] }, job.job)
+  const run = (job: ReturnType<typeof fakeJob>) => owner.archive({ machine: m.link!, threads: [] }, job.job).then(awake)
   // What its remote had when it was cloned is no proof it has it now.
   const quiet = fakeJob('job', { 'name:': 'other', 'nowhere:': 'delete' })
   const first = await run(quiet)

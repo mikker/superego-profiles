@@ -2,6 +2,7 @@
 // (refused anywhere unclaimed, a project's setup run with the environment and leftovers stopped, the time limit), the
 // resume runner (waited for 10s at most, then left running), keep-awake (ends once nothing works) and work.sh.
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -293,6 +294,103 @@ exit 0
       expect(failed.out).toContain(says)
     }
   }, 30_000)
+
+  /**
+   * The last look as it's paused (still.py), on a machine as /proc and systemd would have it: Superego a real process, to be
+   * held; whatever else is said to run there. `line`: the hash it's to find.
+   */
+  async function lastLook({ units = '', userUnits = '', others = [], seconds = '30', line }: { units?: string; userUnits?: string; others?: { pid?: number; name: string; cgroup: string; argv?: string[]; tty?: number; parent?: number }[]; seconds?: string; line?: string } = {}) {
+    const bin = join(home, '.local', 'bin')
+    await mkdir(bin, { recursive: true })
+    await mkdir(join(home, '.superego-cloud'), { recursive: true })
+    await writeFile(join(home, '.superego-cloud', 'units'), 'docker.service\ncontainerd.service\napt-daily.timer\ndocker.socket\n')
+    const superego = spawn('sleep', ['300'])
+    cleanups.push(() => superego.kill('SIGKILL'))
+    await writeFile(join(bin, 'systemctl'), `#!/usr/bin/env bash
+[[ $* == *superego.service* ]] && { echo ${superego.pid}; exit 0; }
+[[ $* == *cubicle-guest-daemon.service* ]] && { echo 163; exit 0; }
+[[ $1 == --user ]] && { printf '${userUnits}'; exit 0; }
+[[ $* == *--type=service* ]] && { printf 'ssh.service loaded\\ncubicle-guest-daemon.service loaded\\ndocker.service loaded\\n${units}'; exit 0; }
+[[ $* == *--type=socket* ]] && printf 'apt-daily.timer loaded\\ndocker.socket loaded\\ndbus.socket loaded\\n'
+exit 0
+`, { mode: 0o755 })
+    const proc = join(home, 'proc')
+    await rm(proc, { recursive: true, force: true })
+    const uid = process.getuid!()
+    const user = `/user.slice/user-${uid}.slice/user@${uid}.service`
+    const base: typeof others = [
+      { pid: 1, name: 'systemd', cgroup: '/init.scope', parent: 0 }, { pid: 163, name: 'cubicle-guest-d', cgroup: '/system.slice/cubicle-guest-daemon.service' },
+      { pid: 190, name: 'dockerd', cgroup: '/system.slice/docker.service' }, { pid: 399, name: 'systemd', cgroup: `${user}/init.scope` },
+      { pid: 173, name: 'login', cgroup: '/user.slice/user-1000.slice/session-1.scope', tty: 1025 }, { pid: 405, name: 'bash', cgroup: '/user.slice/user-1000.slice/session-1.scope', tty: 1025, argv: ['-bash'], parent: 173 },
+      { pid: 135, name: '(udev-worker)', cgroup: '/system.slice/systemd-udevd.service/udev' }, { pid: 44, name: 'kworker/0:1', cgroup: '/', parent: 2 },
+      { pid: superego.pid!, name: 'node', cgroup: `${user}/app.slice/superego.service` },
+      { pid: 700, name: 'bash', cgroup: '/system.slice/cubicle-guest-daemon.service', argv: ['bash', '-c', 'x', 'keep-awake.sh', '90'], parent: 163 }, { pid: 701, name: 'sleep', cgroup: '/system.slice/cubicle-guest-daemon.service', argv: ['sleep', '15'], parent: 700 },
+    ]
+    for (const [n, p] of [...base, ...others].entries()) {
+      const dir = join(proc, String(p.pid ?? 900 + n))
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'stat'), `${p.pid ?? 900 + n} (${p.name}) S ${p.parent ?? 1} 1 1 ${p.tty ?? 0} -1 0`)
+      await writeFile(join(dir, 'cgroup'), `0::${p.cgroup.replace('USER', user)}\n`)
+      await writeFile(join(dir, 'cmdline'), `${(p.argv ?? [p.name]).join('\0')}\0`)
+    }
+    const path = { PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`, CLOUD_MACHINES_PROC: proc }
+    const there = await run(scriptArgv('inventory.py', 'dev/app'), path)
+    const r = await run(scriptArgv('still.py', line ?? createHash('sha256').update(there.out.trim()).digest('hex'), seconds, 'dev/app'), path)
+    const held = async () => (await readFile(`/proc/${superego.pid}/stat`, 'utf8')).split(') ')[1]![0] === 'T'
+    return { said: r.out.trim(), held, letGo: () => run(scriptArgv('still.py', 'let-go'), path), user }
+  }
+  const cleanups: (() => unknown)[] = []
+  afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup() })
+  const checkout = async () => {
+    const repo = join(home, 'dev', 'app')
+    await mkdir(repo, { recursive: true })
+    await sh('git', ['-C', repo, 'init', '-q', '-b', 'main'])
+    await sh('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'one'])
+    return repo
+  }
+
+  it('holds Superego still as a machine is paused, once all is as it was and nothing of the user’s runs; and lets it go', async () => {
+    await checkout()
+    const quiet = await lastLook()
+    expect(quiet.said).toBe('same')
+    expect(await quiet.held()).toBe(true)
+    await quiet.letGo()
+    expect(await quiet.held()).toBe(false)
+    // The machine's own updates, by a timer it came with, are nobody's work.
+    const updating = await lastLook({ units: 'apt-daily.service loaded\\n', others: [{ name: 'apt', cgroup: '/system.slice/apt-daily.service' }] })
+    expect(updating.said).toBe('same')
+    // By itself in time, should nobody pause it.
+    const forgotten = await lastLook({ seconds: '2' })
+    expect(await forgotten.held()).toBe(true)
+    await new Promise((r) => setTimeout(r, 3_000))
+    expect(await forgotten.held()).toBe(false)
+  }, 30_000)
+
+  it('says what runs there that could still write, or is due to, or that something changed, and lets Superego go at once', async () => {
+    const repo = await checkout()
+    const cases: [says: string, more: Parameters<typeof lastLook>[0]][] = [
+      ['busy: bash', { others: [{ name: 'bash', cgroup: 'USER/app.slice/superego.service', tty: 34816 }] }],
+      ['busy: vite', { others: [{ name: 'vite', cgroup: '/system.slice/cubicle-guest-daemon.service' }] }],
+      ['busy: redis-server', { others: [{ name: 'redis-server', cgroup: '/system.slice/docker-0f3a.scope' }] }],
+      ['busy: postgres', { others: [{ name: 'postgres', cgroup: 'USER/app.slice/pg.service' }] }],
+      ['busy: bash, vim', { others: [{ name: 'vim', cgroup: '/user.slice/user-1000.slice/session-1.scope', tty: 1025, argv: ['vim'], parent: 405 }] }],
+      ['busy: sshd', { others: [{ name: 'sshd', cgroup: '/user.slice/user-1000.slice/session-7.scope' }] }],
+      ['busy: postgresql@15-main.service', { units: 'postgresql@15-main.service loaded\\n' }],
+      ['busy: cron.service', { units: 'cron.service loaded\\n' }],
+      ['busy: backup.timer', { userUnits: 'backup.timer loaded\\nsystemd-tmpfiles-clean.timer loaded\\n' }],
+      ['other', { line: 'x' }],
+    ]
+    for (const [says, more] of cases) {
+      const r = await lastLook(more)
+      expect(r.said.split(', ').includes(says) || r.said.startsWith(says), `${says}: ${r.said}`).toBe(true)
+      expect(await r.held(), says).toBe(false)
+    }
+    // One made before what's the machine's own was written down: nothing's known to be.
+    await rm(join(repo, '.git', 'HEAD'))
+    const broken = await lastLook()
+    expect(broken.said).toMatch(/^unknown: |^other/)
+    expect(await broken.held()).toBe(false)
+  }, 90_000)
 
   it('15: what doesn’t start again is said, and tried again the next time, Superego back all the same', async () => {
     await systemd('', '[[ $1 == start && $2 == postgresql* && -e $HOME/broken ]] && exit 1')

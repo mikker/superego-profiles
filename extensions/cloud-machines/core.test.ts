@@ -12,7 +12,7 @@ import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine } from './engine.ts'
 import { fakeCubicle } from './fake-cubicle.ts'
 import { ACTIONS, KEY, LABEL } from './shared.ts'
-import { API_KEY, at, commit, git, installGh, repo } from './test-world.ts'
+import { API_KEY, at, commit, git, installGh, repo, still } from './test-world.ts'
 
 const cleanups: (() => unknown)[] = []
 afterEach(async () => {
@@ -44,7 +44,7 @@ it('a thread starts on a VM, sleeps, is woken by what’s written to it, and is 
         return 0
       },
       'join.sh': async (box) => { await daemons.get(box.id)!.dispatch('project.join', JSON.parse(await readFile(join(box.home, '.superego-cloud', 'join.json'), 'utf8'))); return 0 },
-      'quiet.sh': () => 0, 'revive.sh': () => 0, 'keep-awake.sh': () => 0,
+      'quiet.sh': () => 0, 'still.py': still, 'revive.sh': () => 0, 'keep-awake.sh': () => 0,
     },
   })
   cleanups.push(() => fake.close())
@@ -118,6 +118,34 @@ it('a thread starts on a VM, sleeps, is woken by what’s written to it, and is 
   const archived = await home.call<{ threads?: ThreadInfo[] } | ThreadInfo[]>('thread.archived', {})
   expect(JSON.stringify(archived)).toContain('feed-them is on this computer')
   expect(await entry()).toBeUndefined()
+
+  // Another, archived while it sleeps: its branch came here as it went to sleep, so the VM is deleted as it is.
+  const second = await home.call<ThreadInfo>('thread.start', { cwd: farm, title: 'Water them', prompt: 'and there', place: 'cloud-machines.cubicle', requestId: 'r-2' })
+  let to: typeof where
+  await home.until(async () => { to = await home.dispatch<typeof where | null>('thread.where', { machine: 'local', thread: second.id }) ?? undefined; return Boolean(to) && to!.machine !== 'local' }, 'the second there', 40_000).catch((error: Error) => { throw new Error(`${error.message}: ${said()}`) })
+  const at2 = <T>(method: string, params: unknown = {}) => home.call<T>('relay.call', { machine: to!.machine, method, params })
+  await home.until(async () => (await at2<ThreadInfo[]>('thread.list')).find((t) => t.id === to!.thread)?.status.state === 'done', 'the second answered')
+  const box2 = [...fake.boxes.values()][0]!
+  const watered = await commit(join(box2.home, 'dev', 'farm'), 'watered.txt')
+  await writeFile(join(box2.home, 'dev', 'farm', 'loose.txt'), 'let go')
+  await home.dispatch(ACTIONS.sleep, { id: engine.kept().machines[0]!.id })
+  await home.until(() => box2.state === 'paused', 'the second paused')
+  expect(await at(farm, 'branch', '--list', 'water-them')).toBe('')
+  const [links, asked] = [reached.length, fake.seen.length]
+  const steps: string[] = []
+  const following = setInterval(() => { for (const j of Object.values(jobs.value ?? {})) steps.push(`${j.title} ${j.detail ?? ''}`) }, 5)
+  cleanups.push(() => clearInterval(following))
+  await at2('thread.archive', { thread: to!.thread })
+  await home.until(() => Object.values(jobs.value ?? {}).some((j) => j.state === 'asking'), 'asked at once').catch((error: Error) => { throw new Error(`${error.message}: ${said()}`) })
+  const loose = Object.values(jobs.value!).find((j) => j.state === 'asking')!
+  await home.dispatch('job.answer', { job: loose.id, token: loose.token, choice: 'delete' })
+  await home.until(() => fake.boxes.size === 0, 'the second deleted', 30_000).catch((error: Error) => { throw new Error(`${error.message}: ${said()}`) })
+  expect(reached).toHaveLength(links)
+  expect(fake.seen.slice(asked).filter((r) => r.path.endsWith('/start') || r.path.endsWith('/commands'))).toEqual([])
+  expect(steps.join('\n')).not.toMatch(/Waking/)
+  expect(await at(farm, 'rev-parse', 'water-them')).toBe(watered)
+  await home.until(() => engine.kept().machines.length === 0, 'its record gone')
+  expect(await at(farm, 'for-each-ref', 'refs/superego/asleep')).toBe('')
   // Not once reached for while it was stopped.
   expect(new Set(reached)).toEqual(new Set(['running']))
   expect(box.labels[LABEL]).toBeTruthy()

@@ -97,6 +97,15 @@ account's; the App itself is yours to delete on GitHub, where it leads you.
   in the folder), or let it go. A name taken here by
   other commits is asked about, never moved: a `main` with new commits there comes as `main-2`. Then everything there is
   stopped and it's looked at once more; anything new starts it over. Only then is it deleted.
+- **Archived while it sleeps**, it isn't woken, where that's certain to lose nothing. As it goes to sleep all it has is
+  fetched here already (into `refs/superego/asleep/…` in your checkout, which no branch list shows; `git log --all` does), and
+  as it's paused it's looked at once more, Superego there held still. The archive then asks about files from that, makes the
+  branches here and deletes the VM. That Cubicle hasn't started it since is told by when it would delete it (`expiresAt`, set
+  anew at each pause, to the millisecond). It's woken, and all of it done as above, to commit files, and whenever that isn't
+  certain: it fell asleep by itself, was started from elsewhere, something of yours still ran there (a terminal, a service, a
+  container, a server `.agents/resume` left), a file couldn't be read, Superego here stopped midway, or your Cubicle plan
+  never deletes a paused Box, which leaves no sign. What's kept here goes when the VM does. Sleeping takes 2 or 3 seconds
+  longer for it, of the 15 to 60 Cubicle takes to pause one.
 - **What isn't brought home**: files git ignores (`node_modules`, `config/master.key`), repositories outside the project's, and
   anything beyond the checkout. What can't be
   brought is asked about, never dropped: a repository inside the checkout or a submodule with work of its own (its other

@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { at, commit, fakeJob, git, has, repo, vm, world } from './test-world.ts'
+import { at, awake, commit, fakeJob, git, has, repo, vm, world } from './test-world.ts'
 
 it('1: with no checkout here any more, the commit it started from is asked about too, and what its remote had', async () => {
   const { cwd, archive, home, branch } = await vm('v1')
@@ -102,7 +102,7 @@ it('5: a project added on a kept machine after the first look changes what the l
   const m = await w.until(id, (x) => x.shown === 'awake', 'awake')
   const { owner } = w.engine()
   const home = w.box(id).home
-  const brought = await owner.archive({ machine: m.link!, threads: [] }, fakeJob('job').job)
+  const brought = awake(await owner.archive({ machine: m.link!, threads: [] }, fakeJob('job').job))
   expect(await owner.print(m.link!, { last: false })).toBe(brought.print)
   await mkdir(join(home, '.superego'), { recursive: true })
   await git(home, 'clone', '-q', await repo({ 'a.txt': 'a' }), 'late')
@@ -159,7 +159,7 @@ it('Opus 2: projects that aren’t in git are asked about in one question, and t
   const own = await commit(join(home, 'dev', 'acme-app'), 'kept.txt')
   const { owner } = w.engine()
   const job = fakeJob('job', { 'plain:': 'delete', 'name:': 'other' })
-  const brought = await owner.archive({ machine: m.link!, threads: [] }, job.job)
+  const brought = awake(await owner.archive({ machine: m.link!, threads: [] }, job.job))
   expect(job.said.asked[0]).toMatchObject({ title: '2 projects aren’t in git', detail: 'What’s in them is deleted with the VM.', items: ['~/notes', '~'], choices: [{ id: 'cancel' }, { id: 'delete', label: 'Delete them' }] })
   expect(await has(w.app, own)).not.toBe('')
   expect(await owner.print(m.link!, { last: true })).toBe(brought.print)
