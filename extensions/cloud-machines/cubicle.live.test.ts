@@ -25,9 +25,6 @@ const PREFIX = 'sgcm-live-'
 const run = Date.now().toString(36)
 const say = (what: string, answer: unknown) => console.log(`live: ${what}: ${typeof answer === 'string' ? answer : JSON.stringify(answer, null, 2)}`)
 
-/** As revive.sh starts the user's manager again. */
-const BACK = scriptArgv('revive.sh')[2]!.split('\n').filter((line) => /^(me=|sudo (systemctl (unmask|reset-failed|start "user@)|loginctl))/.test(line)).join('; ')
-
 /** Every Box and snapshot the live test makes, wherever an earlier run left them: deleted, what couldn't be said. */
 async function sweep(c: Provider) {
   const left: string[] = []
@@ -140,26 +137,37 @@ describe.skipIf(!key)('Cubicle, live', () => {
     expect(leftover).toBe('none')
   }, 300_000)
 
-  it('2g. everything of the user’s stopped before a last look, and a setup’s own services, from a command that survives it', async () => {
+  it('2g. everything of the user’s stopped before a last look, a container of root’s held still with what runs it, from a command that survives it; and what was held goes on', async () => {
     const on = (script: string) => g().exec(box.id, ['bash', '-c', `export XDG_RUNTIME_DIR=/run/user/$(id -u); ${script}`], { timeoutSeconds: 60 })
     say('a command’s cgroup', (await on('cat /proc/self/cgroup')).stdout.trim())
-    const started = await on('sudo systemd-run --quiet --unit=cm-probe-system sleep 611; systemd-run --user --quiet --unit=cm-probe-user sleep 612; setsid sleep 613 > /dev/null 2>&1 < /dev/null & sleep 1; pgrep -af "[s]leep 61[123]"')
+    const started = await on('sudo systemd-run --quiet --unit=cm-probe-system sleep 611; systemd-run --user --quiet --unit=cm-probe-user sleep 612; setsid sudo sleep 613 > /dev/null 2>&1 < /dev/null & sleep 1; pgrep -ax sleep')
     say('started', started.stdout.trim())
     expect(started.stdout.trim().split('\n')).toHaveLength(3)
+    // A container that writes into a checkout, gone for good if it were stopped (--rm). Its image is made of what's here.
+    const container = await on('mkdir -p ~/dev/app; cd /; tar -ch bin/bash bin/sleep $(ldd /bin/bash /bin/sleep | grep -o "/lib[^ ]*" | sort -u | sed "s,^/,,") | sudo docker import - cm-probe > /dev/null && sudo docker run -d --rm --name cm-probe -v ~/dev/app:/app cm-probe /bin/bash -c "while :; do echo x >> /app/from-a-container; /bin/sleep 0.1; done"; sleep 2; wc -c < ~/dev/app/from-a-container; for p in $(pgrep -f "[f]rom-a-container"); do echo "$p $(ps -o user=,stat= -p $p) $(cat /proc/$p/cgroup)"; done')
+    say('a container', container.stdout.trim())
+    expect(container.stdout).toContain('docker-')
     const quiet = await g().exec(box.id, scriptArgv('quiet.sh'), { timeoutSeconds: 60, env: { SUPEREGO_CLOUD_BOX: box.id } })
     say('quiet.sh', { exit: quiet.exitCode, out: quiet.stdout })
     expect(quiet.exitCode).toBe(0)
-    const left = await on('pgrep -af "[s]leep 61[123]" || echo none; echo ---; ps -o comm= -u "$(id -un)" | sort | uniq -c; echo ---; cat ~/.superego-cloud/stopped')
-    say('what is left, and what it stopped', left.stdout.trim())
+    const left = await on('pgrep -af "[s]leep 61[12]" || echo none; echo ---; a=$(wc -c < ~/dev/app/from-a-container); sleep 2; echo "written since: $(($(wc -c < ~/dev/app/from-a-container) - a))"; echo ---; ps -eo pid,stat,user,args | awk \'$2 ~ /^T/\'; echo ---; cat ~/.superego-cloud/stopped ~/.superego-cloud/held-still')
+    say('what is left, what it stopped, and what it holds still', left.stdout.trim())
     expect(left.stdout).toMatch(/^none\n/)
+    expect(left.stdout).toContain('written since: 0\n')
     // Not come back by itself, as a lingering user's manager would.
-    expect(left.stdout).not.toContain('systemd')
+    expect(left.stdout).not.toContain('systemd --user')
     expect(left.stdout).toContain('cm-probe-system.service')
-    // The user's manager comes back when asked for.
-    const back = await on(`${BACK}; for _ in $(seq 20); do systemctl --user is-active --quiet default.target && break; sleep 0.5; done; systemctl --user is-active default.target`)
-    say('the user manager again', back.stdout.trim())
-    expect(back.stdout.trim()).toBe('active')
-  }, 300_000)
+    // Called off: Superego isn't on this one, so that's all that fails to start.
+    const revive = await g().exec(box.id, scriptArgv('revive.sh'), { timeoutSeconds: 60, env: { SUPEREGO_CLOUD_BOX: box.id } })
+    say('revive.sh', { exit: revive.exitCode, out: revive.stdout.trim().split('\n').slice(-3) })
+    const back = await on('systemctl --user is-active default.target; a=$(wc -c < ~/dev/app/from-a-container); sleep 2; echo "written since: $(($(wc -c < ~/dev/app/from-a-container) - a))"; sudo docker ps --format "{{.Names}} {{.Status}}"; pgrep -af "[s]leep 613"; ps -eo stat= | grep -c ^T; sudo docker stop -t 1 cm-probe')
+    say('and again', back.stdout.trim())
+    expect(back.stdout).toMatch(/^active\n/)
+    expect(back.stdout).toMatch(/written since: [1-9]/)
+    expect(back.stdout).toMatch(/cm-probe Up/)
+    expect(back.stdout).toContain('sleep 613')
+    expect(back.stdout).toMatch(/\n0\n/)
+  }, 400_000)
 
   it('2e. a disk-only snapshot, a Box made from it (labels passed again), and whether it survives its Box being deleted', async () => {
     const snap = await g().snapshot(box.id, `${PREFIX}${run}`, `live-snap-${run}`)

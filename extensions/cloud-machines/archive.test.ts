@@ -143,3 +143,9 @@ it('asks again when a file changes while the user is asked, and starts over when
   else expect(await owner.print(machine, { last: true })).not.toBe(after.print)
 }, 40_000)
 
+
+it('fails the last look with why, when what runs there can’t all be stopped', async () => {
+  const { machine, owner, archive } = await vm('q1', { scripts: { 'quiet.sh': async (_box, _args, say) => { say('Warning: something\nstill running: redis\n'); return 1 } } })
+  await archive()
+  await expect(owner.print(machine, { last: true })).rejects.toThrow('what runs there couldn’t be stopped: still running: redis'.replace('’', "'"))
+}, 40_000)

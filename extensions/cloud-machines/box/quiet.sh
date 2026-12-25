@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Everything here that could still change a file, stopped, before the last look at what there is: every service that isn't
 # the machine's own (a setup's database, Docker, cron), and the user's (Superego, setup's units, what .agents/resume left
-# running) with every login, terminal and background process of theirs. Run by the provider, outside any login: it isn't
+# running) with every login, terminal and background process of theirs. Containers, whoever's, and what else runs outside
+# their logins are held still instead (quiet.py), to go on as they were. Run by the provider, outside any login: it isn't
 # in what it stops. revive.sh starts again what's to run. Exit 1, saying what: it couldn't be told, or something runs on.
 # guard.sh is put before this as it's sent.
 set -uo pipefail
@@ -26,12 +27,30 @@ own() {
   esac
   [[ -s $state/units ]] && grep -qxF -- "$1" "$state/units"
 }
+# What runs containers: stopped, it would end them, and not start them again. Held still, with them.
+runtime() { case $1 in docker* | containerd* | podman* | crio*) return 0 ;; esac; return 1; }
+# Containers of the user's own (rootless) end with their services: each is written down first, to be started again.
+theirs() {
+  local tool=$1
+  shift
+  if [[ $tool == docker ]]; then DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock" timeout 30 docker "$@"; else timeout 30 podman "$@"; fi
+}
+tools=()
+if pgrep -u "$me" -x conmon > /dev/null; then tools+=(podman); fi
+if [[ -S $XDG_RUNTIME_DIR/docker.sock ]]; then tools+=(docker); fi
+for tool in "${tools[@]}"; do
+  ids=$(theirs "$tool" ps -q --no-trunc 2> /dev/null) || no "couldn't list the user's $tool containers"
+  for id in $ids; do
+    grep -qxF -- "$tool $id" "$state/containers" 2> /dev/null || echo "$tool $id" >> "$state/containers"
+    theirs "$tool" stop -t 5 "$id" > /dev/null || no "couldn't stop $tool container ${id:0:12}"
+  done
+done
 if [[ -z ${CLOUD_MACHINES_NO_SYSTEMD:-} ]]; then
   if grep -qE "user@$me\.service|session-[^/]*\.scope" "${CLOUD_MACHINES_CGROUP:-/proc/self/cgroup}"; then no "run inside a login of the user's: it would stop itself"; fi
   units=$(running) || no "couldn't list what runs here"
   : >> "$state/stopped"
   while IFS= read -r unit; do
-    own "$unit" && continue
+    { own "$unit" || runtime "$unit"; } && continue
     # Written down before it's stopped: whatever happens, it's started again.
     grep -qxF -- "$unit" "$state/stopped" || echo "$unit" >> "$state/stopped"
     sudo systemctl stop "$unit" || no "couldn't stop $unit"
@@ -45,57 +64,7 @@ if [[ -z ${CLOUD_MACHINES_NO_SYSTEMD:-} ]]; then
   if systemctl is-active --quiet "user@$me.service"; then no "still running: user@$me.service"; fi
   # Asked again: one stopped may have been started by another (a socket, a restart).
   units=$(running) || no "couldn't list what runs here"
-  while IFS= read -r unit; do own "$unit" || left+=" $unit"; done <<< "$units"
+  while IFS= read -r unit; do own "$unit" || runtime "$unit" || left+=" $unit"; done <<< "$units"
   [[ -z ${left:-} ]] || no "still running:$left"
 fi
-# Every other process of the user's: all but this one and what it was run by.
-exec python3 - << 'KILL'
-import os, pwd, signal, subprocess, time
-
-# Only where this user's own home, whatever HOME says, is a machine cloud-machines made: this ends all that runs.
-try:
-    with open(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, '.superego-cloud', 'box')) as f:
-        if f.read().strip() != os.environ.get('SUPEREGO_CLOUD_BOX'):
-            raise SystemExit("refused: this isn't the machine it was to be run on")
-except OSError:
-    raise SystemExit("refused: this isn't a machine cloud-machines made")
-
-def stat(pid):
-    with open(f'/proc/{pid}/stat') as f:
-        name, rest = f.read().split('(', 1)[1].rsplit(')', 1)
-    return name, rest.split()
-
-mine, pid = set(), os.getpid()
-while pid > 1:
-    mine.add(pid)
-    pid = int(stat(pid)[1][1])
-left = {}
-for _ in range(40):
-    left = {}
-    for pid in (int(p) for p in os.listdir('/proc') if p.isdigit()):
-        try:
-            if pid in mine:
-                continue
-            uid = os.stat(f'/proc/{pid}').st_uid
-            with open(f'/proc/{pid}/cgroup') as f:
-                login = '/user.slice/' in f.read()
-            # Any of the user's, and what's left of a login of theirs, whoever it runs as (sudo).
-            if uid != os.getuid() and not login:
-                continue
-            name, fields = stat(pid)
-            # Dead already, only not yet waited for.
-            if fields[0] != 'Z':
-                left[pid] = name
-                if uid == os.getuid():
-                    os.kill(pid, signal.SIGKILL)
-                else:
-                    subprocess.run(['sudo', 'kill', '-KILL', str(pid)], stderr=subprocess.DEVNULL)
-        except (FileNotFoundError, ProcessLookupError):
-            pass
-    if not left:
-        break
-    time.sleep(0.25)
-if left:
-    raise SystemExit('still running: ' + ', '.join(sorted(set(left.values()))))
-print('quiet')
-KILL
+# Every other process that could write: quiet.py, which running.py and this are put before as they're sent.

@@ -439,12 +439,13 @@ export function createEngine(deps: Deps) {
 
   // ---------------------------------------------------------------- commands on the Box
 
-  async function exec(rec: Rec, argv: string[], options: { env?: Record<string, string>; timeoutSeconds?: number; log?: string } = {}) {
+  /** `says`: its last line is words of ours, and why it failed. */
+  async function exec(rec: Rec, argv: string[], options: { env?: Record<string, string>; timeoutSeconds?: number; log?: string; says?: true } = {}) {
     const p = await providerOf(rec.provider)
     const ran = await p.exec(rec.boxId!, argv, { timeoutSeconds: options.timeoutSeconds ?? 60, ...(options.env ? { env: options.env } : {}) })
     if (options.log) await log(rec, options.log, ran.stdout)
     if (ran.state !== 'complete') throw new Error(`${argv[3] ?? argv[0]} ${ran.state}${ran.failure ? `: ${ran.failure}` : ''}`)
-    if (ran.exitCode !== 0) throw new Error(`${argv[3] ?? argv[0]} exited ${ran.exitCode}`)
+    if (ran.exitCode !== 0) throw new Error((options.says && ran.stdout.trim().split('\n').at(-1)) || `${argv[3] ?? argv[0]} exited ${ran.exitCode}`)
     return ran
   }
 
@@ -1570,7 +1571,7 @@ export function createEngine(deps: Deps) {
       if (last) {
         // Written down before anything is stopped: a start brings it back, whatever becomes of this.
         await change(rec.id, (r) => { r.stilled = true })
-        await until(signal, exec(rec, scriptArgv('quiet.sh'), { log: 'create', env: { SUPEREGO_CLOUD_BOX: rec.boxId! } }).catch((error) => { throw new Error(`what runs there couldn't be stopped: ${message(error)}`) }))
+        await until(signal, exec(rec, scriptArgv('quiet.sh'), { log: 'create', says: true, env: { SUPEREGO_CLOUD_BOX: rec.boxId! } }).catch((error) => { throw new Error(`what runs there couldn't be stopped: ${message(error)}`) }))
       }
       return printOf(await until(signal, inventory(rec, signal)))
     },

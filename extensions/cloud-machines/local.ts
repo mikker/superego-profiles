@@ -145,11 +145,12 @@ export async function pinHostKey(host: string, publicKey: string, file = join(ho
 
 /** The Box-side scripts (box/), as sent: guarded runners with guard.sh before them. */
 const read = (name: string) => readFileSync(new URL(`./box/${name}`, import.meta.url), 'utf8')
-const GUARDED = new Set(['setup.sh', 'resume.sh', 'quiet.sh', 'revive.sh'])
+const GUARDED = new Set(['setup.sh', 'resume.sh', 'revive.sh'])
 /** Those that install with apt-get: apt.sh before them. */
 const INSTALLS = new Set(['install-base.sh', 'install-gh.sh'])
 export function scriptArgv(name: string, ...args: string[]): string[] {
-  if (name.endsWith('.py')) return ['python3', '-c', `${read('repo.py')}\n${read(name)}`, ...args]
+  if (name.endsWith('.py')) return ['python3', '-c', `${read('repo.py')}\n${name === 'still.py' ? `${read('running.py')}\n` : ''}${read(name)}`, ...args]
+  if (name === 'quiet.sh') return ['bash', '-c', `${read('guard.sh')}\n${read(name)}exec python3 - << 'QUIET'\n${read('running.py')}\n${read('quiet.py')}QUIET\n`, name, ...args]
   const text = GUARDED.has(name) ? `${read('guard.sh')}\n${read(name)}` : INSTALLS.has(name) ? `${read('apt.sh')}\n${read(name)}` : read(name)
   return ['bash', '-c', text, name, ...args]
 }

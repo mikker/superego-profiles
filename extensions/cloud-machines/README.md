@@ -96,7 +96,10 @@ account's; the App itself is yours to delete on GitHub, where it leads you.
   computer's checkout. What isn't committed is asked about (stashes too): commit it (what was staged as a commit of its own, under what's
   in the folder), or let it go. A name taken here by
   other commits is asked about, never moved: a `main` with new commits there comes as `main-2`. Then everything there is
-  stopped and it's looked at once more; anything new starts it over. Only then is it deleted.
+  stopped and it's looked at once more; anything new starts it over. Only then is it deleted. Containers, and what was started
+  with sudo or left by `.agents/resume`, are held still for that (frozen as they are), and go on if the archive is called off;
+  containers run without root are stopped by name and started again. If something can't be stopped, or it can't be told what
+  runs, the archive fails and the VM is kept.
 - **Archived while it sleeps**, it isn't woken, where that's certain to lose nothing. As it goes to sleep all it has is
   fetched here already (into `refs/superego/asleep/…` in your checkout, which no branch list shows; `git log --all` does), and
   as it's paused it's looked at once more, Superego there held still. The archive then asks about files from that, makes the

@@ -3,7 +3,7 @@
 // resume runner (waited for 10s at most, then left running), keep-awake (ends once nothing works) and work.sh.
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -280,8 +280,8 @@ exit 0
     const r = await quiet()
     expect(r.out).toContain('quiet')
     expect(r.code).toBe(0)
-    expect((await readFile(join(home, 'units.txt'), 'utf8')).trim().split('\n')).toEqual(['cubicle-guest-daemon.service', 'ssh.service', 'dbus.service', 'systemd-journald.service'])
-    expect((await readFile(join(home, '.superego-cloud', 'stopped'), 'utf8')).trim().split('\n')).toEqual(['postgresql@15-main.service', 'cron.service', 'docker.socket'])
+    expect((await readFile(join(home, 'units.txt'), 'utf8')).trim().split('\n')).toEqual(['cubicle-guest-daemon.service', 'ssh.service', 'dbus.service', 'systemd-journald.service', 'docker.socket'])
+    expect((await readFile(join(home, '.superego-cloud', 'stopped'), 'utf8')).trim().split('\n')).toEqual(['postgresql@15-main.service', 'cron.service'])
     // What runs can't be listed; one that doesn't stop; the user's manager that doesn't.
     for (const [more, says] of [
       ['[[ $1 == list-units ]] && exit 1', "couldn't list"],
@@ -329,7 +329,7 @@ exit 0
     for (const [n, p] of [...base, ...others].entries()) {
       const dir = join(proc, String(p.pid ?? 900 + n))
       await mkdir(dir, { recursive: true })
-      await writeFile(join(dir, 'stat'), `${p.pid ?? 900 + n} (${p.name}) S ${p.parent ?? 1} 1 1 ${p.tty ?? 0} -1 0`)
+      await writeFile(join(dir, 'stat'), `${p.pid ?? 900 + n} (${p.name}) S ${p.parent ?? 1} 1 1 ${p.tty ?? 0} -1 0 0 0 0 0 0 0 0 0 20 0 1 0 77 0`)
       await writeFile(join(dir, 'cgroup'), `0::${p.cgroup.replace('USER', user)}\n`)
       await writeFile(join(dir, 'cmdline'), `${(p.argv ?? [p.name]).join('\0')}\0`)
     }
@@ -391,6 +391,135 @@ exit 0
     expect(broken.said).toMatch(/^unknown: |^other/)
     expect(await broken.held()).toBe(false)
   }, 90_000)
+
+  /**
+   * What quiet.sh is to see run, in a /proc of its own: real processes (their state as it is), each said to be in a group.
+   * `static`: one that's only said to run, whatever's done to it.
+   */
+  async function running(those: Record<string, { cgroup: string; script?: string; static?: true }>, provider = 163) {
+    await systemd(`docker.service\ncubicle-guest-daemon.service\nuser@${uid}.service\n`, `[[ $* == *MainPID* ]] && { echo ${provider}; exit 0; }`)
+    // Its own Python, and nobody of its user's elsewhere looked at.
+    await rm(join(home, '.local', 'bin', 'python3'))
+    await writeFile(join(home, '.superego-cloud', 'units'), 'docker.service\n')
+    const proc = join(home, 'proc')
+    await rm(proc, { recursive: true, force: true })
+    const pids: Record<string, number> = {}
+    for (const [name, p] of Object.entries({ guest: { cgroup: '/system.slice/cubicle-guest-daemon.service', static: true as const, script: undefined }, ...those })) {
+      let pid = 163
+      if (!p.static) {
+        const child = spawn('bash', ['-c', p.script ?? 'while :; do sleep 0.05; done'], { cwd: home, stdio: 'ignore' })
+        cleanups.push(() => child.kill('SIGKILL'))
+        pid = child.pid!
+      } else if (name !== 'guest') pid = 4_000_000
+      pids[name] = pid
+      await mkdir(join(proc, String(pid)), { recursive: true })
+      await writeFile(join(proc, String(pid), 'cgroup'), p.cgroup.startsWith('0::') || p.cgroup.startsWith('1:') ? p.cgroup : `0::${p.cgroup}\n`)
+      if (p.static) {
+        await writeFile(join(proc, String(pid), 'stat'), `${pid} (${name}) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 77 0`)
+        await writeFile(join(proc, String(pid), 'cmdline'), `${name}\0`)
+      } else for (const file of ['stat', 'cmdline', 'task']) await symlink(`/proc/${pid}/${file}`, join(proc, String(pid), file))
+    }
+    const env = { SUPEREGO_CLOUD_BOX: 'box-1', CLOUD_MACHINES_NO_SYSTEMD: '', CLOUD_MACHINES_CGROUP: join(home, 'cgroup'), CLOUD_MACHINES_PROC: proc, CLOUD_MACHINES_CGROUPS: join(home, 'cgroups') }
+    const state = async (name: string) => (await readFile(`/proc/${pids[name]}/stat`, 'utf8').catch(() => ') gone')).split(') ')[1]![0]
+    return { pids, state, quiet: () => run(scriptArgv('quiet.sh'), env), revive: () => run(scriptArgv('revive.sh'), env) }
+  }
+
+  const last = (out: string) => out.trim().split('\n').at(-1)
+
+  it('holds still for the last look every container, what runs them and what root left, so none writes on; and has just those go on again', async () => {
+    const written = join(home, 'from-a-container')
+    const m = await running({
+      container: { cgroup: '/system.slice/docker-0f3a.scope', script: `while :; do echo x >> '${written}'; sleep 0.02; done` },
+      inside: { cgroup: '/system.slice/docker-77aa.scope/system.slice/ssh.service' },
+      cgroupfs: { cgroup: '/docker/0f3b' },
+      podman: { cgroup: '/machine.slice/libpod-9a.scope/container' },
+      dockerd: { cgroup: '/system.slice/docker.service' },
+      left: { cgroup: '/system.slice/cubicle-guest-daemon.service' },
+      ssh: { cgroup: '/system.slice/ssh.service' },
+      stopped: { cgroup: '/docker/0f3c' },
+      login: { cgroup: `/user.slice/user-${uid}.slice/session-7.scope` },
+    })
+    process.kill(m.pids.stopped!, 'SIGSTOP')
+    await new Promise((r) => setTimeout(r, 200))
+    const r = await m.quiet()
+    expect(r.out).toContain('quiet')
+    expect(r.code).toBe(0)
+    const size = (await readFile(written)).length
+    expect(size).toBeGreaterThan(0)
+    await new Promise((r) => setTimeout(r, 300))
+    expect((await readFile(written)).length).toBe(size)
+    for (const name of ['container', 'inside', 'cgroupfs', 'podman', 'dockerd', 'left', 'stopped']) expect(await m.state(name), name).toBe('T')
+    expect(await m.state('ssh')).not.toBe('T')
+    expect('Zg').toContain(await m.state('login'))
+    // Not ended by systemd either: Docker's own service was never stopped.
+    expect(await readFile(join(home, 'asked'), 'utf8')).not.toContain('stop docker')
+    // Asked for again (this computer started again midway): still just those to be let go.
+    expect((await m.quiet()).code).toBe(0)
+    expect((await m.revive()).out).toContain('revived')
+    for (const name of ['container', 'inside', 'cgroupfs', 'podman', 'dockerd', 'left']) expect(await m.state(name), name).not.toBe('T')
+    expect(await m.state('stopped')).toBe('T')
+    await new Promise((r) => setTimeout(r, 300))
+    expect((await readFile(written)).length).toBeGreaterThan(size)
+    await expect(readFile(join(home, '.superego-cloud', 'held-still'))).rejects.toThrow()
+  }, 40_000)
+
+  it('has what stops itself with what it runs, as sudo does, go on too', async () => {
+    const m = await running({ sudo: { cgroup: '/system.slice/cubicle-guest-daemon.service', script: `exec python3 -c '
+import os, signal, subprocess
+child = subprocess.Popen(["sleep", "300"])
+open("child", "w").write(str(child.pid))
+while True:
+    _, status = os.waitpid(child.pid, os.WUNTRACED)
+    if os.WIFSTOPPED(status): os.kill(os.getpid(), signal.SIGSTOP)
+    else: break'` } })
+    let child = ''
+    for (let n = 0; n < 100 && !child; n++) { await new Promise((r) => setTimeout(r, 50)); child = await readFile(join(home, 'child'), 'utf8').catch(() => '') }
+    cleanups.push(() => { try { process.kill(Number(child), 'SIGKILL') } catch { /* gone */ } })
+    m.pids.child = Number(child)
+    await mkdir(join(home, 'proc', child))
+    await writeFile(join(home, 'proc', child, 'cgroup'), '0::/system.slice/cubicle-guest-daemon.service\n')
+    for (const file of ['stat', 'cmdline', 'task']) await symlink(`/proc/${child}/${file}`, join(home, 'proc', child, file))
+    expect((await m.quiet()).code).toBe(0)
+    expect([await m.state('sudo'), await m.state('child')]).toEqual(['T', 'T'])
+    expect((await m.revive()).out).toContain('revived')
+    await new Promise((r) => setTimeout(r, 300))
+    expect([await m.state('sudo'), await m.state('child')]).toEqual(['S', 'S'])
+  }, 20_000)
+
+  it('takes a paused container for still, and lets it be', async () => {
+    const m = await running({ paused: { cgroup: '/system.slice/docker-0f3a.scope', static: true } })
+    await mkdir(join(home, 'cgroups/system.slice/docker-0f3a.scope'), { recursive: true })
+    await writeFile(join(home, 'cgroups/system.slice/docker-0f3a.scope/cgroup.events'), 'populated 1\nfrozen 1\n')
+    expect((await m.quiet()).code).toBe(0)
+    await expect(readFile(join(home, '.superego-cloud', 'held-still'))).rejects.toThrow()
+  }, 20_000)
+
+  it('fails the last look, saying why, when a container runs on or what runs can’t be told', async () => {
+    const on = await (await running({ redis: { cgroup: '/system.slice/docker-0f3a.scope', static: true } })).quiet()
+    expect([on.code, last(on.out)]).toEqual([1, 'still running: redis'])
+    const old = await running({ container: { cgroup: '1:name=systemd:/docker/0f3a' } })
+    const told = await old.quiet()
+    expect([told.code, last(told.out)]).toEqual([1, 'couldn\'t tell what runs here: its control groups aren\'t version 2'])
+    expect(await old.state('container')).not.toBe('T')
+    const nobody = await (await running({}, 0)).quiet()
+    expect([nobody.code, last(nobody.out)]).toEqual([1, 'couldn\'t tell which process is the provider\'s'])
+  }, 60_000)
+
+  it('stops containers of the user’s own by name before their services end, starts those again, and fails if it can’t list them', async () => {
+    const m = await running({})
+    const bin = join(home, '.local', 'bin')
+    await writeFile(join(bin, 'pgrep'), '#!/usr/bin/env bash\necho 7\n', { mode: 0o755 })
+    await writeFile(join(bin, 'podman'), '#!/usr/bin/env bash\necho "$*" >> "$HOME/podman"\n[[ -e $HOME/broken ]] && exit 125\n[[ $1 == ps ]] && printf "aaa\\nbbb\\n"\n[[ $* == "start bbb" ]] && exit 125\nexit 0\n', { mode: 0o755 })
+    expect((await m.quiet()).code).toBe(0)
+    expect(await calls('podman')).toEqual(['ps -q --no-trunc', 'stop -t 5 aaa', 'stop -t 5 bbb'])
+    // One that was removed as it stopped is said, the once.
+    expect((await m.revive()).out.trim().split('\n').at(-1)).toBe('not started: podman container bbb')
+    expect((await calls('podman')).slice(3)).toEqual(['start aaa', 'start bbb'])
+    expect((await m.revive()).out.trim().split('\n').at(-1)).toBe('revived')
+    await writeFile(join(home, 'broken'), '')
+    const r = await m.quiet()
+    expect([r.code, last(r.out)]).toEqual([1, "couldn't list the user's podman containers"])
+  }, 40_000)
 
   it('15: what doesn’t start again is said, and tried again the next time, Superego back all the same', async () => {
     await systemd('', '[[ $1 == start && $2 == postgresql* && -e $HOME/broken ]] && exit 1')
