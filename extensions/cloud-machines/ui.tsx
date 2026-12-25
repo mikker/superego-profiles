@@ -231,7 +231,7 @@ function Connect({ machine, github, owner, onClose }: { machine: MachineEntry; g
   const go = () => {
     if (busy || organization === '') return
     setBusy(true)
-    void act(ACTIONS.githubConnect, organization === undefined ? {} : { organization }).then((begun) => {
+    void act(ACTIONS.githubConnect, organization !== undefined ? { organization } : owner && !owner.organization ? { account: owner.owner } : {}).then((begun) => {
       const { url } = begun as { url: string }
       if (inBrowser()) return setReady(url)
       window.open(url, '_blank', 'noopener,noreferrer')
@@ -377,7 +377,7 @@ function Repository({ machine, project, github, its, several }: { machine: Machi
       <div className="setting__label">
         <div>{title}</div>
         <div className="settings__note superego-selectable">
-          {missing ?? `Agents there can push to ${its.repository}, any branch GitHub doesn’t protect, and open pull requests as the App.`}
+          {missing ?? `Agents there can push to ${its.repository}, any branch GitHub doesn’t protect, and open pull requests as the App. A push runs the repository’s workflows, so agents there can reach the secrets those use.`}
           {fix?.connect && !isHere(machine) && ` ${connectThere(machine)}`}
           {fix?.url && <> <a href={fix.url} target="_blank" rel="noreferrer">{fix.label}</a></>}
         </div>

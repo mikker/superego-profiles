@@ -386,7 +386,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   act(ACTIONS.remove, 'Delete a cloud machine', obj({ id: str() }), ({ id }) => engine.remove(id))
   act(ACTIONS.removeLeft, 'Delete a Box left behind', obj({ box: str() }), ({ box }) => engine.removeLeft(box))
   act(ACTIONS.sleep, 'Put a cloud machine to sleep', obj({ id: str() }), ({ id }) => engine.sleep(id))
-  act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({ organization: opt(str()) }), ({ organization }) => github.connect(organization))
+  act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({ organization: opt(str()), account: opt(str()) }), ({ organization, account }) => github.connect(organization, account))
   act(ACTIONS.githubCancel, 'Give up connecting GitHub', obj({}), async () => github.cancel())
   act(ACTIONS.githubDisconnect, 'Disconnect an account’s GitHub from cloud VMs', obj({ owner: str() }), ({ owner }) => github.disconnect(owner))
   act(ACTIONS.githubAllow, 'Give a project’s cloud VMs access to a repository on GitHub, or take it back', obj({ project: str(), repository: str(), on: bool() }), ({ project, repository, on }) => github.allow(project, repository, on))

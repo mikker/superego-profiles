@@ -123,3 +123,61 @@ it('O5: the page that connects is known to who asked for it alone, and is there 
   expect(second.status).toBe(410)
   expect(await second.text()).not.toContain('manifest')
 }, 20_000)
+
+// Opus's second look (P).
+it('P2: an App made signed in to GitHub as another than the repository’s owner is refused, saying who to sign in as; the right one still connects', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const s = await start()
+  const connect = () => s.daemon.dispatch<{ url: string }>(ACTIONS.githubConnect, { account: 'acme' })
+  s.hub.state.makesIn = 'acme-work'
+  const { response, text } = await s.hub.confirm((await connect()).url)
+  expect(response.status).toBe(502)
+  expect(text).toContain('was made in acme-work, not acme: sign in to GitHub as acme. Delete it there')
+  expect(s.view.value.apps).toEqual([])
+  await s.view.until((v) => Boolean(v.problem?.startsWith('acme isn’t connected: ')), 'said in Settings')
+  // Nothing of it stands in the way.
+  delete s.hub.state.makesIn
+  expect((await s.hub.confirm((await connect()).url)).response.status).toBe(303)
+  await s.view.until((v) => v.apps[0]?.owner === 'acme', 'connected')
+  for (const params of [{ account: 'a/b' }, { account: 'acme', organization: 'globex' }]) await expect(s.daemon.dispatch(ACTIONS.githubConnect, params)).rejects.toMatchObject({ kind: 'invalid_params' })
+}, 30_000)
+
+it('P3: disconnecting one account leaves another’s tokens good, in the middle of a push', async () => {
+  const s = await start()
+  await s.ready()
+  s.hub.install(['globex/app'])
+  await s.connect('globex')
+  const other = await repo({ 'README.md': '# other' })
+  await git(other, 'remote', 'add', 'origin', 'https://github.com/globex/app.git')
+  const project = await s.daemon.dispatch<{ id: string }>('project.create', { path: other, name: 'Other' })
+  await s.allow(true, project.id)
+  const mine = await s.vm('d1'), theirs = await s.vm('d2', project.id)
+  s.rec(theirs.id).project!.source = other
+  const [kept, over] = [(await mine.ask()).token, (await theirs.ask()).token]
+  await s.daemon.dispatch(ACTIONS.githubDisconnect, { owner: 'globex' })
+  expect(s.hub.tokens.get(over)!.revoked).toBe(true)
+  expect(s.hub.tokens.get(kept)!.revoked).toBeUndefined()
+  expect((await mine.ask()).token).toBe(kept)
+  // Still known here: over with its own.
+  await s.daemon.dispatch(ACTIONS.githubDisconnect, { owner: 'acme' })
+  expect(s.hub.tokens.get(kept)!.revoked).toBe(true)
+  await rm(other, { recursive: true, force: true })
+}, 60_000)
+
+it('P4: what was turned on while a VM slept is set up there before its .agents/resume runs, and told to its agents', async () => {
+  const s = await start()
+  s.hub.install(['acme/app'])
+  await s.connect()
+  await s.view.until((v) => Boolean(v.apps[0]?.repositories?.length), 'installed')
+  const vm = await s.vm('z1')
+  const home = s.box(vm.id).home
+  const now = async () => [await readFile(join(home, '.agents', 'AGENTS.md'), 'utf8').then((t) => t.includes('access to acme/app')), await readFile(join(home, '.superego-cloud', 'github'), 'utf8').then(() => true, () => false)]
+  expect(await now()).toEqual([false, false])
+  await s.engine().owner.stop(vm.machine)
+  s.machines.links.get(vm.machine)!.state = 'asleep'
+  await s.allow(true)
+  const found: boolean[][] = []
+  s.fake.scripts['resume.sh'] = async (_box, _args, say) => { found.push(await now()); say('exit 0\n'); return 0 }
+  await s.machines.core.wake(vm.machine)
+  expect(found).toEqual([[true, true]])
+}, 60_000)

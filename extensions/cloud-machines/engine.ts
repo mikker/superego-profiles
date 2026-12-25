@@ -727,8 +727,17 @@ export function createEngine(deps: Deps) {
       : 'GitHub: Superego’s GitHub access is off for this VM (the user can turn it on in the project’s settings, on their computer). The work here is brought to their computer when it’s done with. Push or open a pull request only when asked to.'
   }
 
+  /** One at a time on each: a wake's own, and what's heard or changed meanwhile. */
+  const settingUp = new Map<string, Promise<boolean>>()
   /** git and gh there set up to ask this computer, and its agents told whether they may: once, and again as what's said changes. Whether it's done. */
-  async function setUpGitHub(rec: Rec, signal: AbortSignal): Promise<boolean> {
+  function setUpGitHub(rec: Rec, signal: AbortSignal): Promise<boolean> {
+    const now = (settingUp.get(rec.id) ?? Promise.resolve(true)).catch(() => {}).then(() => setUpGitHubNow(rec, signal))
+    settingUp.set(rec.id, now)
+    const over = () => { if (settingUp.get(rec.id) === now) settingUp.delete(rec.id) }
+    now.then(over, over)
+    return now
+  }
+  async function setUpGitHubNow(rec: Rec, signal: AbortSignal): Promise<boolean> {
     const helper = githubHelper()
     const repositories = await deps.github.tells(await askingOf(rec))
     const lines = [lineOf(repositories), lineOf([])]
@@ -1462,6 +1471,8 @@ export function createEngine(deps: Deps) {
     async started(link: string) {
       const rec = await named(link)
       await change(rec.id, (r) => { delete r.sleptAt })
+      // What was switched on or off while it slept, before what runs there may need it. That it can't be keeps nothing else from running.
+      await setUpGitHub(rec, deps.signal).catch((error) => { if (!deps.signal.aborted) return say(rec.id, 'github', `git and gh there aren’t set up for GitHub: ${message(error)}`) })
       await resume(rec)
       await signedIn(find(rec.id)!)
       const failed = find(rec.id)?.warnings.resume

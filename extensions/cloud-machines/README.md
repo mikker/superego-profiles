@@ -17,7 +17,8 @@ this extension makes them and answers for them: how one stands, start it, stop i
   setup-git`). It needs a Superego with extension API 5.97.
 - Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a VM at `<box-id>@ssh.cubicle.sh`. It
   connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
-  `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).
+  `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`),
+  and `ForwardAgent no`: logged in there by hand, your agent stays here.
   The gateway's host key (from Cubicle's API) is added to `~/.ssh/known_hosts` before the first connection; a different
   key there already stops it, saying so, and is never replaced.
 - **Models** come from a Cubicle environment's variables (`OPENROUTER_API_KEY`), which reach everything that runs there. With
@@ -59,20 +60,24 @@ when asked.
   what this computer knows of the VM and the `origin` of the checkout here it came from; what the VM says only picks among
   those. The switch and the App's being installed are checked each time.
 - **When it's over**: a token is revoked as the VM sleeps, is deleted or let go of, as a project's switch goes off (every VM's then, those still
-  allowed ask anew), as an account is disconnected (likewise), and as Superego here stops. One that can't be revoked then is tried again. If
+  allowed ask anew), as an account is disconnected (its own alone), and as Superego here stops. One that can't be revoked then is tried again. If
   this computer dies with one out, it ends by itself within the hour.
 - **Where it is**: in memory here, and in the git or gh it was made for; gh has it in its environment, and so has what gh runs
   (git and its hooks, an editor, a pager, an extension). A gh alias that's a shell command is refused. Not on a disk, in a log, a template or a transcript.
   But an agent there may ask for one as git does, and could show it: `gh auth token` is refused, asking for it by hand isn't.
 - **What it can do that you may not expect**: push to *any* branch GitHub doesn't protect, `main` too, force-pushes and
-  deletions included, and merge a pull request. Protect `main` on GitHub to have that refused. It can't push a commit that changes a workflow file.
+  deletions included, and merge a pull request. Protect `main` on GitHub to have that refused.
+- **A push runs the repository's workflows, which can reach their secrets**, and so can agents there: it can't push a commit
+  that changes a workflow file, but it can change the scripts and actions one runs. Turn on only repositories whose workflow secrets you'd
+  give an agent, or have GitHub guard them first: environments with required reviewers, and branch rules on what deploys.
 - **Whose name**: commits are yours, by name and email; pull requests and comments are the App's bot's (`<App>[bot]`).
 - **Whose repositories**: a private App goes only on its own account's, so each account has one, picked by whose the
   project's repository is. Someone else's own account is theirs alone to connect.
 - **This computer asleep, offline or restarting**: git and gh there stop, saying so, and never ask for a password: at once
   when the connection is known to be gone, after some 20 seconds when it only seems up.
   Nothing is kept for them there. Archiving is as ever: branches come home, pushed or not.
-- **This computer's ssh**: nothing of it is forwarded to a VM (its agent, X11, tickets, ports), whatever your ssh config says.
+- **This computer's ssh**: Superego's own connections, git's too, forward nothing of it to a VM (its agent, X11, tickets,
+  ports), whatever your ssh config says. Your own `ssh` into one does as your config says: `ForwardAgent no` there (Setup).
 - **What a project brings wins**: a credential helper, an ssh of its own (a key, settings for github.com, `core.sshCommand`, `GIT_SSH`, an agent) or `~/.netrc` its setup leaves, a `GH_TOKEN` or `GITHUB_TOKEN` in the
   environment (for gh), a gh that's signed in. With another credential helper for github.com, git gets nothing from here:
   it would hand that helper the token to keep.

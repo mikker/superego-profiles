@@ -122,10 +122,11 @@ export function createGitHubAccess(deps: GitHubDeps) {
 
   /**
    * Begin connecting an account: the page of this computer's that leads to GitHub, to make an App in `organization`, or
-   * the account of whoever is signed in there. Begun again, the one before is over.
+   * the account of whoever is signed in there, which is to be `account` if that's said. Begun again, the one before is over.
    */
-  async function connect(organization?: string): Promise<{ url: string }> {
+  async function connect(organization?: string, account?: string): Promise<{ url: string }> {
     await load
+    if (account !== undefined && (organization !== undefined || !isAccount(account))) throw new RpcError('invalid_params', 'That isn’t one account’s name on GitHub')
     if (organization !== undefined) {
       if (!isAccount(organization)) throw new RpcError('invalid_params', 'That isn’t an organization’s name on GitHub')
       const its = await github.account(organization)
@@ -134,7 +135,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
       organization = its.login
       if (appFor(organization)) throw new RpcError('connected', `${organization} is connected already`)
     } else if (kept.apps.some((a) => !a.organization)) throw new RpcError('connected', 'Your own account is connected already')
-    const where = organization ?? 'Your account'
+    const where = organization ?? account ?? 'Your account'
     open?.close()
     connectProblem = undefined
     const mine: Connecting & { organization?: string } = Object.assign(await connecting(github, {
@@ -143,6 +144,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
         const undo = 'Delete it there'
         if (closed || open !== mine) throw new Error(`it was given up meanwhile, and the App ${app.name} made. ${undo}`)
         if (organization ? !app.organization || !sameOwner(app.owner, organization) : app.organization) throw new Error(`the App ${app.name} was made in ${app.owner}, not ${organization ?? 'your own account'}. ${undo}`)
+        if (account !== undefined && !sameOwner(app.owner, account)) throw new Error(`the App ${app.name} was made in ${app.owner}, not ${account}: sign in to GitHub as ${account}. ${undo}`)
         if (appFor(app.owner)) throw new Error(`${app.owner} is connected already. ${undo}: ${app.name}`)
         // The key first: an App without it is one to make again.
         try {
@@ -222,7 +224,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
   }
 
   /**
-   * An account's key and all that came of it gone from here, every token revoked first, and access off for the
+   * An account's key and all that came of it gone from here, its tokens revoked first (another's stay good), and access off for the
    * repositories that are its own. The App stays at GitHub, to be deleted there.
    */
   async function disconnect(owner: string): Promise<void> {
@@ -230,7 +232,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
     const app = appFor(owner)
     if (!app) throw new RpcError('not_found', `GitHub isn’t connected for ${owner}`)
     clearTimeout(looking.get(app.id))
-    await revokeAll()
+    await revokeOf(app.owner)
     await deps.key.set(app.owner.toLowerCase(), null)
     for (const kind of [signed, installed, problems, looking]) kind.delete(app.id)
     connectProblem = undefined
@@ -238,7 +240,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
     kept.projects = kept.projects.filter((g) => !sameOwner(ownerOf(g.repository), app.owner))
     await save()
     // One asked for since.
-    await revokeAll()
+    await revokeOf(app.owner)
     deps.changed()
   }
 
@@ -447,6 +449,14 @@ export function createGitHubAccess(deps: GitHubDeps) {
     const its = [...live.get(vm) ?? []]
     live.delete(vm)
     await Promise.all(its.map((token) => revoke(token)))
+  }
+  /** One account's, whoever has them. What's being made meanwhile may be its too: revoked as it comes, whosever it is, and asked for again. */
+  async function revokeOf(owner: string): Promise<void> {
+    epoch++
+    making.clear()
+    const its = (token: Token) => sameOwner(ownerOf(token.repository), owner)
+    for (const [key, token] of [...tokens]) if (its(token)) tokens.delete(key)
+    await Promise.all([...live].flatMap(([vm, all]) => [...all].filter(its).map((token) => revoke(token, vm))))
   }
   const revokeAll = async () => { epoch++; making.clear(); await Promise.all([...live.keys()].map(letGo)); tokens.clear() }
 

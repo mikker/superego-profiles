@@ -353,7 +353,16 @@ it('a project’s settings have a switch for each repository its checkouts are o
   home.setValue(GITHUB, { projects: [{ id: 'p1', repository: 'globex/farm' }], apps: [{ ...GLOBEX, repositories: ['globex/farm'] }] } satisfies GitHubView as never)
   await ui$.until(() => flip().getAttribute('aria-checked') === 'true', 'on')
   expect(row().textContent).toContain('can push to globex/farm, any branch GitHub doesn’t protect')
+  // P1: what a push reaches besides.
+  expect(row().textContent).toContain('A push runs the repository’s workflows, so agents there can reach the secrets those use.')
   await look('github-project')
+  // P2: a person's own is connected as them.
+  its = [{ on: false, repository: 'alice/app', missing: 'GitHub isn’t connected for alice.', fix: { label: 'Connect alice', connect: { owner: 'alice' } } }]
+  home.setValue(GITHUB, { projects: [], apps: [] } satisfies GitHubView as never)
+  await ui$.until(() => row().textContent!.includes('connected for alice'), 'alice’s')
+  await press(button('Connect alice…'))
+  await press(button('Go on to GitHub'))
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubConnect, params: { account: 'alice' } })
 })
 
 it('O4: a project’s settings on a VM made here say nothing of GitHub, nor ask the VM, whatever it says it runs', async () => {
