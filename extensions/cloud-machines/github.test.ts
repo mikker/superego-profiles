@@ -3,52 +3,13 @@
 // never does, and every token revoked where it should be. How a VM asks, and what git and gh do with it: github-vm.test.ts.
 import { readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import type { Json } from 'superego'
-import { fakeGitHub, type FakeGitHub } from './fake-github.ts'
 import { repositoryOf } from './github-app.ts'
 import { QUESTION } from './github.ts'
-import { ACTIONS, GITHUB, KEY, METHODS, type GitHubProject, type GitHubView } from './shared.ts'
-import { fakeJob, git, idle, repo, world, type World } from './test-world.ts'
-
-const fakes: FakeGitHub[] = []
-afterEach(async () => { for (const fake of fakes.splice(0)) await fake.close(); vi.restoreAllMocks() })
-
-type Answer = { token: string; expires: number; repository: string }
-/** A world with GitHub in it, its project `acme/app`'s. */
-async function start(options: Parameters<typeof world>[0] = {}, repositories?: string[]) {
-  const hub = await fakeGitHub(repositories ? { repositories } : {})
-  fakes.push(hub)
-  const w = await world({ ...options, github: { hosts: hub.hosts, timing: { lookEvery: 30, retryRevoke: 50, connectFor: 5_000 } } })
-  await git(w.app, 'remote', 'add', 'origin', 'git@github.com:acme/app.git')
-  await w.daemon.until(() => Boolean(w.machines.state.owner), 'owned')
-  const view = await w.daemon.watch<GitHubView>(GITHUB)
-  /** An account's App as it's shown. */
-  const appOf = (owner = 'acme') => view.value.apps.find((a) => a.owner === owner)
-  const allow = (on: boolean, project = w.project.id) => w.daemon.dispatch(ACTIONS.githubAllow, { project, on })
-  return {
-    ...w, w, hub, view, appOf, allow,
-    of: (project = w.project.id) => w.daemon.call<GitHubProject>(METHODS.githubProject, { id: project }),
-    async connect(organization?: string) {
-      const { url } = await w.daemon.dispatch<{ url: string }>(ACTIONS.githubConnect, organization ? { organization } : {})
-      return hub.confirm(url)
-    },
-    /** Connected, installed on `on`, and the project switched on. */
-    async ready(on = ['acme/app']) {
-      hub.install(on)
-      await this.connect()
-      await view.until((v) => Boolean(v.apps[0]?.repositories?.length), 'installed')
-      await allow(true)
-    },
-    /** A VM of the project's, up: `ask` as it would over its link. */
-    async vm(id: string, project = w.project.id) {
-      const begin = await w.start(id, 'Fix the dates', { project })
-      const { machine } = await w.engine().prepare('cubicle', begin, { size: 'small' }, fakeJob(begin.id).job)
-      const record = w.engine().kept().machines.find((m) => m.link === machine)!
-      return { machine, id: record.id, record, ask: (params?: Json, name = QUESTION, signal = AbortSignal.timeout(15_000)) => w.engine().owner.asked(machine, { name, ...(params !== undefined ? { params } : {}) }, { signal }) as Promise<Answer> }
-    },
-  }
-}
+import { start, type Answer } from './github-world.ts'
+import { ACTIONS, KEY, METHODS } from './shared.ts'
+import { fakeJob, git, idle, repo } from './test-world.ts'
 
 it('knows a repository on github.com by any address git has for it, and no other', () => {
   for (const url of ['https://github.com/acme/app.git', 'https://github.com/acme/app', 'git@github.com:acme/app.git', 'ssh://git@github.com/acme/app.git', 'https://x:y@github.com/acme/app/', 'ssh://git@ssh.github.com:443/acme/app.git', 'ssh://git@github.com:22/acme/app.git']) expect(repositoryOf(url), url).toBe('acme/app')
@@ -60,7 +21,7 @@ it('makes a private App with the least there is, by a page of this computer’s 
   expect(s.view.value).toEqual({ apps: [], projects: [] })
   const { url } = await s.daemon.dispatch<{ url: string }>(ACTIONS.githubConnect, {})
   expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]{32}$/)
-  await s.view.until((v) => v.connecting?.url === url, 'connecting')
+  await s.view.until((v) => Boolean(v.connecting), 'connecting')
   const origin = new URL(url).origin
   // Not found by guessing, nor under another name.
   expect((await fetch(`${origin}/`)).status).toBe(404)
@@ -108,30 +69,33 @@ it('gives up on an App that isn’t confirmed, its address gone; and says one Gi
 
 it('is switched on for a project by the user alone, once nothing stands in its way', async () => {
   const s = await start()
-  expect(await s.of()).toEqual({ on: false, repository: 'acme/app', missing: 'GitHub isn’t connected for acme.', fix: { label: 'Connect acme', connect: { owner: 'acme' } } })
+  expect(await s.only()).toEqual({ on: false, repository: 'acme/app', missing: 'GitHub isn’t connected for acme.', fix: { label: 'Connect acme', connect: { owner: 'acme' } } })
   await expect(s.allow(true)).rejects.toThrow('GitHub isn’t connected for acme.')
   s.hub.install(['acme/other'])
   await s.connect()
   await s.view.until((v) => Boolean(v.apps[0]?.repositories?.length), 'installed')
-  expect(await s.of()).toMatchObject({ missing: 'The App isn’t on acme/app.', fix: { label: 'Add it on GitHub', url: s.appOf()!.install } })
+  expect(await s.only()).toMatchObject({ missing: 'The App isn’t on acme/app.', fix: { label: 'Add it on GitHub', url: s.appOf()!.install } })
   await expect(s.allow(true)).rejects.toThrow('The App isn’t on acme/app.')
   s.hub.install(['acme/app'])
-  expect(await s.of()).toEqual({ on: false, repository: 'acme/app' })
+  expect(await s.only()).toEqual({ on: false, repository: 'acme/app' })
   // Not an agent's to turn on, nor an extension's, nor any setting's.
   for (const caller of [{ from: '7' }, { extension: 'someone' }]) {
-    for (const [method, params] of [[ACTIONS.githubAllow, { project: s.project.id, on: true }], [ACTIONS.githubConnect, {}], [ACTIONS.githubDisconnect, { owner: 'acme' }], [ACTIONS.githubOn, { id: 'x', project: s.project.id, on: true }]] as const) await expect(s.daemon.call('relay.as', { caller, method, params })).rejects.toMatchObject({ kind: 'consent' })
+    for (const [method, params] of [[ACTIONS.githubAllow, { project: s.project.id, repository: 'acme/app', on: true }], [ACTIONS.githubConnect, {}], [ACTIONS.githubDisconnect, { owner: 'acme' }], [ACTIONS.githubOn, { id: 'x', project: s.project.id, repository: 'acme/app', on: true }]] as const) await expect(s.daemon.call('relay.as', { caller, method, params })).rejects.toMatchObject({ kind: 'consent' })
   }
   await s.allow(true)
-  expect(await s.of()).toEqual({ on: true, repository: 'acme/app' })
+  expect(await s.only()).toEqual({ on: true, repository: 'acme/app' })
   await s.view.until((v) => v.projects.length === 1, 'on')
   // Elsewhere, or somebody else's.
   await git(s.app, 'remote', 'set-url', 'origin', 'https://gitlab.com/acme/app.git')
-  expect((await s.of()).missing).toBe('Its origin isn’t a repository on github.com.')
+  expect((await s.of()).repositories).toEqual([{ repository: 'acme/app', on: true, missing: 'None of the project’s checkouts here is of acme/app any more.' }])
   await git(s.app, 'remote', 'set-url', 'origin', 'https://github.com/globex/app.git')
-  expect(await s.of()).toMatchObject({ missing: 'GitHub isn’t connected for globex.', fix: { label: 'Connect globex', connect: { owner: 'globex', organization: true } } })
+  // What was turned on stays that repository's: the one it's of now is off, and to be turned on by its name.
+  const now = async () => (await s.of()).repositories.map(({ repository, on }) => ({ repository, on }))
+  expect(await now()).toEqual([{ repository: 'globex/app', on: false }, { repository: 'acme/app', on: true }])
+  expect((await s.of()).repositories[0]).toMatchObject({ missing: 'GitHub isn’t connected for globex.', fix: { label: 'Connect globex', connect: { owner: 'globex', organization: true } } })
   // Another person's: their account isn't the user's to connect, once theirs is.
   await git(s.app, 'remote', 'set-url', 'origin', 'https://github.com/mallory/app.git')
-  expect(await s.of()).toEqual({ on: true, repository: 'mallory/app', missing: 'It’s in mallory’s own account, which only they can connect.' })
+  expect((await s.of()).repositories[0]).toEqual({ on: false, repository: 'mallory/app', missing: 'It’s in mallory’s own account, which only they can connect.' })
 }, 30_000)
 
 it('gives a VM a token for its own project’s repository alone, whatever it says; the same until near its end', async () => {
@@ -221,8 +185,7 @@ it('takes a token back as the VM sleeps, by us or by itself, as it’s deleted o
   await again()
   s.box(vm.id).state = 'paused'
   await s.machines.core.look(vm.machine)
-  await s.engine().tick()
-  expect(works()).toBe(0)
+  await s.daemon.until(() => works() === 0, 'taken back')
   // Switched off, for this project.
   await again()
   await s.allow(false)
@@ -278,7 +241,7 @@ it('takes a token back as the VM sleeps, by us or by itself, as it’s deleted o
   expect(works()).toBe(0)
   await s.view.until((v) => !v.apps.length && !v.projects.length, 'disconnected')
   await expect(s.engine().owner.asked(machine, { name: QUESTION }, { signal: AbortSignal.timeout(5_000) })).rejects.toMatchObject({ kind: 'off' })
-  expect(await s.of()).toMatchObject({ on: false, missing: 'GitHub isn’t connected for acme.' })
+  expect(await s.only()).toMatchObject({ on: false, missing: 'GitHub isn’t connected for acme.' })
 }, 90_000)
 
 it('gives a kept VM what the user said it may have, of several projects: it chooses among those, and adds none', async () => {
@@ -293,8 +256,10 @@ it('gives a kept VM what the user said it may have, of several projects: it choo
   await s.allow(true, project.id)
   // It has that project there, for all it says: not given it here, it's refused.
   await expect(ask('acme/other')).rejects.toMatchObject({ kind: 'not_allowed' })
-  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, on: true })
-  expect(s.machine(id)?.github ?? (await s.until(id, (m) => Boolean(m.github), 'said')).github).toEqual([project.id])
+  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, repository: 'acme/other', on: true })
+  expect(await s.daemon.call(METHODS.githubAccess, { id })).toEqual([
+    { project: s.project.id, name: 'Acme App', repository: 'acme/app', own: true, on: false }, { project: project.id, name: 'Other', repository: 'acme/other', own: false, on: true },
+  ])
   expect((await ask('acme/other')).repository).toBe('acme/other')
   expect((await ask('acme/app')).repository).toBe('acme/app')
   await expect(ask('acme/secret')).rejects.toMatchObject({ message: 'This VM’s GitHub access is for acme/app and acme/other alone, not acme/secret.' })
@@ -304,11 +269,11 @@ it('gives a kept VM what the user said it may have, of several projects: it choo
   await expect(ask('acme/other')).rejects.toMatchObject({ kind: 'not_allowed' })
   expect((await ask()).repository).toBe('acme/app')
   await s.allow(true, project.id)
-  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, on: false })
+  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, repository: 'acme/other', on: false })
   await expect(ask('acme/other')).rejects.toMatchObject({ kind: 'not_allowed' })
   // A thread's own VM is for its project alone.
   const vm = await s.vm('k1')
-  await expect(s.daemon.dispatch(ACTIONS.githubOn, { id: vm.id, project: project.id, on: true })).rejects.toThrow(/isn’t a machine you keep/)
+  await expect(s.daemon.dispatch(ACTIONS.githubOn, { id: vm.id, project: project.id, repository: 'acme/other', on: true })).rejects.toThrow(/isn’t a machine you keep/)
   await rm(other, { recursive: true, force: true })
 }, 60_000)
 
@@ -321,7 +286,7 @@ it('makes an App in an organization the user owns, each account with its own, pi
   await s.ready(['acme/app', 'acme/other'])
   s.hub.install(['globex/app', 'globex/other'])
   // The user's own App is nothing to the organization's.
-  expect(await s.of(project.id)).toEqual({ on: false, repository: 'Globex/App', missing: 'GitHub isn’t connected for Globex.', fix: { label: 'Connect Globex', connect: { owner: 'Globex', organization: true } } })
+  expect(await s.only(project.id)).toEqual({ on: false, repository: 'Globex/App', missing: 'GitHub isn’t connected for Globex.', fix: { label: 'Connect Globex', connect: { owner: 'Globex', organization: true } } })
   await expect(s.allow(true, project.id)).rejects.toThrow('GitHub isn’t connected for Globex.')
 
   const { action, response } = await s.connect('Globex')
@@ -346,13 +311,13 @@ it('makes an App in an organization the user owns, each account with its own, pi
   // A kept one of both has each by its own.
   const { id } = await s.create({ name: 'both' })
   const { link } = await s.until(id, (m) => m.shown === 'awake', 'awake')
-  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, on: true })
+  await s.daemon.dispatch(ACTIONS.githubOn, { id, project: project.id, repository: 'Globex/App', on: true })
   for (const repository of ['acme/app', 'globex/app']) expect(appOf((await s.engine().owner.asked(link!, { name: QUESTION, params: { repository } }, { signal: AbortSignal.timeout(5_000) }) as Answer).token)).toBe(repository.split('/')[0])
 
   // One disconnected: its tokens, key and switches; the other's as it was.
   await s.daemon.dispatch(ACTIONS.githubDisconnect, { owner: 'globex' })
   expect(s.view.value.apps.map((a) => a.owner)).toEqual(['acme'])
-  expect(s.view.value.projects).toEqual([s.project.id])
+  expect(s.view.value.projects).toEqual([{ id: s.project.id, repository: 'acme/app' }])
   expect(s.hub.good().filter((t) => appOf(t.token) === 'globex')).toEqual([])
   await expect(theirs.ask()).rejects.toMatchObject({ kind: 'off' })
   expect((await mine.ask()).repository).toBe('acme/app')
@@ -373,10 +338,9 @@ it('says who can make an App in an organization, as GitHub says nothing back to 
   for (const name of ['', 'a/b', '../settings', 'x'.repeat(40), '-a']) await expect(connect(name)).rejects.toMatchObject({ kind: 'invalid_params' })
   const { url } = await connect('initech')
   const who = 'Only initech’s owners, and those they let manage all its GitHub Apps, can make one there.'
-  expect(s.view.value.connecting).toMatchObject({ url, organization: 'initech', who })
+  expect(s.view.value.connecting).toMatchObject({ organization: 'initech', who })
   // Said on the way there too, where the user is looking.
-  expect(await (await fetch(url)).text()).toContain(who)
-  await expect(s.hub.confirm(url)).rejects.toThrow('GitHub said 404')
+  await expect(s.hub.confirm(url, undefined, (text) => { expect(text).toContain(who) })).rejects.toThrow('GitHub said 404')
   // Still waited for: it may be made by signing in as another. Given up in time, that's said.
   await s.view.until((v) => Boolean(v.problem), 'given up', 10_000)
   expect(s.view.value.problem).toBe(`initech isn’t connected: it wasn’t confirmed on GitHub in time. ${who}`)

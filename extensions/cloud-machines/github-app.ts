@@ -5,7 +5,10 @@
 // Nothing an answer holds is ever in an error: only GitHub's own `message`, and the status.
 import { createPrivateKey, createSign } from 'node:crypto'
 
-/** The least that pushes a branch, opens and comments on a pull request, and reads its checks. Not workflows, nor administration. */
+/**
+ * The least that pushes a branch, opens and comments on a pull request, and reads its checks. Not workflows, nor
+ * administration. `actions`: every workflow run of the repository's, its logs and artifacts too, which an agent mending CI reads.
+ */
 export const PERMISSIONS = { contents: 'write', pull_requests: 'write', metadata: 'read', checks: 'read', actions: 'read', statuses: 'read' } as const
 
 /** What's kept of an App beside its key: nothing secret. `owner`: the account it's in, whose repositories alone it may be put on, as it's private. */
@@ -19,10 +22,11 @@ export const GITHUB: GitHubHosts = { api: 'https://api.github.com', web: 'https:
 const VERSION = '2026-03-10'
 const LIMIT = 6_000
 
-/** A refusal or failure of GitHub's: `status` 0 when it couldn't be reached. */
+/** A refusal or failure of GitHub's: `status` 0 when it couldn't be reached; `gone`, there's no such App any more. */
 export class GitHubError extends Error {
   readonly status: number
-  constructor(message: string, status: number) { super(message); this.status = status }
+  readonly gone: boolean
+  constructor(message: string, status: number) { super(message); this.status = status; this.gone = status === 404 && /integration not found/i.test(message) }
 }
 
 /** `owner/name` of an address on github.com, as git has it; undefined for any other. */
@@ -111,7 +115,12 @@ export function createGitHub(hosts: GitHubHosts = GITHUB) {
     /** The installation that has a repository, asked now; null: the App isn't on it. */
     async installationOf(jwt: string, repository: string, signal?: AbortSignal): Promise<{ id: number; suspended: boolean } | null> {
       const { status, body } = await ask('GET', `/repos/${repository}/installation`, { auth: jwt, ok: [404, 301, 302, 307, 308], ...(signal ? { signal } : {}) })
-      if (status === 404) return null
+      if (status === 404) {
+        // Not that the App isn't on it: there's no App.
+        const none = new GitHubError(`GitHub answered 404: ${String(body?.message ?? '')}`, 404)
+        if (none.gone) throw none
+        return null
+      }
       if (status !== 200) throw new GitHubError(`${repository} has moved on GitHub: point the project's origin at where it is now`, status)
       if (typeof body?.id !== 'number') throw missing('installation')
       return { id: body.id, suspended: Boolean(body.suspended_at) }

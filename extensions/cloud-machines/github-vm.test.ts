@@ -58,7 +58,7 @@ while True:
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `
 
-async function setUp() {
+async function setUp(origin = 'git@github.com:acme/app.git') {
   const dir = await mkdtemp(join(tmpdir(), 'cm-gh-'))
   cleanups.push(() => rm(dir, { recursive: true, force: true }))
   const hub = await fakeGitHub()
@@ -91,7 +91,7 @@ async function setUp() {
   cleanups.push(() => fake.close())
   const superego = await repo({ 'package.json': '{}' })
   const app = await repo({ 'README.md': '# app' })
-  await git(app, 'remote', 'add', 'origin', 'git@github.com:acme/app.git')
+  await git(app, 'remote', 'add', 'origin', origin)
   let engine!: Engine
   const home = await testDaemon({
     model: 'echo', owned: (target) => daemons.get(target.split('@')[0]!),
@@ -108,7 +108,7 @@ async function setUp() {
   await home.dispatch('settings.set', { key: KEY.superego, value: superego })
   const project = await home.dispatch<{ id: string }>('project.create', { path: app, name: 'App' })
   const view = await home.watch<GitHubView>(GITHUB)
-  const allow = (on: boolean) => home.dispatch(ACTIONS.githubAllow, { project: project.id, on })
+  const allow = (on: boolean) => home.dispatch(ACTIONS.githubAllow, { project: project.id, repository: 'acme/app', on })
   hub.install(['acme/app'])
   await hub.confirm((await home.dispatch<{ url: string }>(ACTIONS.githubConnect, {})).url)
   await view.until((v) => Boolean(v.apps[0]?.repositories?.length), 'installed')
@@ -154,18 +154,25 @@ async function everything(dir: string): Promise<[string, string][]> {
   return found
 }
 
+// A1: from the checkout as it was made there, its origin untouched.
+it.each(['ssh://git@github.com/acme/app.git', 'ssh://git@ssh.github.com:443/acme/app.git', 'org-7@github.com:acme/app.git'])('pushes from a checkout whose origin here is %s', async (origin) => {
+  for (const say of ['error', 'warn', 'log'] as const) vi.spyOn(console, say).mockImplementation(() => {})
+  const s = await setUp(origin)
+  const work = await commit(s.there, 'dates.txt')
+  const pushed = await s.run('git push')
+  expect(pushed.code, pushed.out).toBe(0)
+  expect(await at(s.hub.dir('acme/app'), 'rev-parse', 'fix-the-dates')).toBe(work)
+}, 120_000)
+
 it('pushes the thread’s branch and opens a pull request from its checkout, with nothing kept there; and says why not, at once, when it may not', async () => {
   const said = (['error', 'warn', 'log'] as const).map((say) => vi.spyOn(console, say).mockImplementation(() => {}))
   const s = await setUp()
   // Its agents are told, where they read what stands.
   const instructions = await readFile(join(s.box.home, '.agents', 'AGENTS.md'), 'utf8')
-  expect(instructions).toContain('`git push` and `gh` work on this VM for acme/app')
+  expect(instructions).toContain('gives `git push` and `gh` on this VM access to acme/app')
   expect(instructions).toContain('only when asked to')
 
   // The origin is the project's, an ssh address; the branch the thread's own, never pushed.
-  // (As git here says it, which this computer's own settings may have rewritten: an ssh address in any case, from here.)
-  expect(await at(s.there, 'config', 'remote.origin.url')).toMatch(/^(git@github\.com:|https:\/\/github\.com\/)acme\/app\.git$/)
-  await git(s.there, 'remote', 'set-url', 'origin', 'git@github.com:acme/app.git')
   const work = await commit(s.there, 'dates.txt')
   const pushed = await s.run('git push')
   expect(pushed.code, JSON.stringify([pushed, s.hub.seen.slice(-8)])).toBe(0)
@@ -212,12 +219,16 @@ it('pushes the thread’s branch and opens a pull request from its checkout, wit
 
   // Off: its agents are told, and a push says so, soon.
   await s.allow(false)
-  await s.home.until(async () => (await readFile(join(s.box.home, '.agents', 'AGENTS.md'), 'utf8')).includes('has no access'), 'told')
-  const off = await s.run('git push origin HEAD:refs/heads/z')
-  expect(off.code).not.toBe(0)
-  expect(off.out).toContain('Superego: GitHub access is off for App: turn it on in its project settings, on your computer.')
-  expect(off.out).not.toMatch(/Username|Password/)
+  const told = (words: string) => s.home.until(async () => (await readFile(join(s.box.home, '.agents', 'AGENTS.md'), 'utf8')).includes(words), `told: ${words}`)
+  // Before the VM's own setup follows (or if it can't be reached to), a push says why not.
+  const off = await s.run(`printf 'protocol=https\\nhost=github.com\\npath=acme/app.git\\n\\n' | ${join(s.box.home, '.superego-cloud', 'github')} git get`)
+  if (!off.out.includes('No such file')) expect(off.out).toContain('Superego: GitHub access is off for App: turn it on in its project settings, on your computer.')
+  // Then git there is as it would be without any of this.
+  await told('GitHub access is off for this VM')
+  expect((await s.run('git config --get-regexp "github"')).out).not.toContain('superego')
+  expect(await at(s.there, 'ls-remote', '--get-url', 'origin')).toBe(await at(s.app, 'remote', 'get-url', 'origin'))
   await s.allow(true)
+  await told('access to acme/app')
   expect((await s.run('git push origin HEAD:refs/heads/z')).code).toBe(0)
 
   // A thread's shell there may; one at home, or a window for the VM, never.

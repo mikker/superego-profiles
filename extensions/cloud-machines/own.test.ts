@@ -39,7 +39,7 @@ it('copies nothing until it’s turned on; then the files chosen, no link follow
     const box = [...w.fake.boxes.values()][0]!
     // Nothing of the user's: the line on GitHub alone, which every VM's agents get.
     expect((await sh('find', [join(box.home, '.agents'), '-type', 'f'])).stdout.trim()).toBe(join(box.home, '.agents', 'AGENTS.md'))
-    expect(await readFile(join(box.home, '.agents', 'AGENTS.md'), 'utf8')).toMatch(/^<!-- superego-cloud: github -->\nGitHub: this VM has no access .*\n<!-- \/superego-cloud: github -->\n$/)
+    expect(await readFile(join(box.home, '.agents', 'AGENTS.md'), 'utf8')).toMatch(/^<!-- superego-cloud: github -->\nGitHub: Superego’s GitHub access is off for this VM .*\n<!-- \/superego-cloud: github -->\n$/)
 
     await w.daemon.dispatch('settings.set', { key: KEY.copyInstructions, value: true })
     await w.daemon.dispatch('settings.set', { key: KEY.copySkills, value: true })

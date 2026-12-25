@@ -6,7 +6,8 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { githubHelper, scriptArgv } from './local.ts'
+import { repositoryOf } from './github-app.ts'
+import { githubHelper, scriptArgv, withoutCredentials } from './local.ts'
 
 /** Where what isn't this extension's is found there, after its own (mise's shims). */
 const SHIMS = '.local/share/mise/shims'
@@ -30,9 +31,17 @@ function run(argv: string[], { env = {}, input = '' }: { env?: Record<string, st
     child.stdin.end(input)
   })
 }
-const setUp = (line = 'It may.', env = {}) => run(scriptArgv('github.sh', githubHelper(), line, 'It can’t.'), { env })
-const config = async (key: string) => (await run(['git', 'config', '--global', '--get-all', key])).out.trim().split('\n').filter(Boolean)
+const setUp = (line = 'It may.', env = {}, repositories = ['acme/app']) => run(scriptArgv('github.sh', githubHelper(), line, 'It can’t.', 'dev/app', ...repositories), { env })
+const config = async (key: string, where = ['--global']) => (await run(['git', ...(where[0] === '--global' ? [] : ['-C', where[0]!]), 'config', where[0] === '--global' ? '--global' : '--local', '--get-all', key])).out.trim().split('\n').filter(Boolean)
 const fill = (path = 'acme/app.git', env = {}) => run(['git', 'credential', 'fill'], { input: `protocol=https\nhost=github.com\npath=${path}\n\n`, env })
+
+/** A checkout there as box/checkout.sh makes one, of `origin` as this computer has it. */
+async function checkout(dir: string, origin: string) {
+  const made = await run(scriptArgv('checkout.sh', dir, withoutCredentials(origin), '', ''))
+  if (made.code !== 0) throw new Error(made.err)
+}
+/** Where git goes for a checkout's origin. */
+const goes = async (dir: string, url = 'origin') => (await run(['git', '-C', dir, 'ls-remote', '--get-url', url])).out.trim()
 
 it('sets git and gh up once, however often it’s run, and changes only its own line for the agents', async () => {
   await put('.agents/AGENTS.md', 'be kind\n')
@@ -41,8 +50,8 @@ it('sets git and gh up once, however often it’s run, and changes only its own 
   expect((await setUp('It may, still.')).out).toBe('ready\n')
   expect(await text('.agents/AGENTS.md')).toBe('be kind\n\n<!-- superego-cloud: github -->\nIt may, still.\n<!-- /superego-cloud: github -->\n')
   expect(await config('credential.https://github.com.helper')).toHaveLength(1)
-  expect(await config('url.https://github.com/.insteadOf')).toEqual(['git@github.com:', 'ssh://git@github.com/'])
-  expect(await config('push.autoSetupRemote')).toEqual(['true'])
+  expect(await config('url.https://github.com/.insteadOf')).toEqual([])
+  expect(await config('push.autoSetupRemote')).toEqual([])
   const got = await fill()
   expect(got.out).toContain('username=x-access-token\npassword=ghs_one.two\n')
   expect(await text('asked')).toBe('ask-home cloud-machines.github -\n{"repository": "acme/app"}\n')
@@ -70,20 +79,35 @@ it('says home’s refusal in a line, and ends there', async () => {
 })
 
 it('leaves what a project or its environment brought, which is what’s used', async () => {
-  // Its own gh, ssh key, and way of pushing.
   await stub('gh', 'echo theirs')
-  await put('.ssh/id_deploy', '-----BEGIN OPENSSH PRIVATE KEY-----\n')
+  await checkout('dev/app', 'git@github.com:acme/app.git')
   await run(['git', 'config', '--global', 'push.autoSetupRemote', 'false'])
   await setUp()
   expect(await text('.local/bin/gh')).toContain('echo theirs')
-  expect(await config('url.https://github.com/.insteadOf')).toEqual([])
-  expect(await config('push.autoSetupRemote')).toEqual(['false'])
-  // Gone again, ssh addresses go over HTTPS; not with an ssh of theirs in git's settings, or the environment.
-  await rm(join(home, '.ssh'), { recursive: true })
-  await setUp()
-  expect(await config('url.https://github.com/.insteadOf')).toHaveLength(2)
-  await setUp('x', { GIT_SSH_COMMAND: 'ssh -i theirs' })
-  expect(await config('url.https://github.com/.insteadOf')).toEqual([])
+  expect(await config('push.autoSetupRemote', ['dev/app'])).toEqual([])
+  expect(await goes('dev/app')).toBe('https://github.com/acme/app.git')
+  // O3: any ssh of theirs that could reach GitHub: git's settings or the checkout's own, a key, one in an agent, the environment.
+  await stub('ssh-add', '[[ $1 == -l && -e $HOME/holds-a-key ]]', SHIMS)
+  await put('holds-a-key', '')
+  const theirs: [string, () => Promise<unknown>, () => Promise<unknown>, Record<string, string>?][] = [
+    ['a key', () => put('.ssh/id_deploy', '-----BEGIN OPENSSH PRIVATE KEY-----\n'), () => rm(join(home, '.ssh'), { recursive: true })],
+    ['its settings', () => put('.ssh/config', 'Host github.com\n  User git\n'), () => rm(join(home, '.ssh'), { recursive: true })],
+    ['git’s', () => run(['git', 'config', '--global', 'core.sshCommand', 'ssh -i theirs']), () => run(['git', 'config', '--global', '--unset', 'core.sshCommand'])],
+    ['the checkout’s', () => run(['git', '-C', 'dev/app', 'config', 'core.sshCommand', 'ssh -i theirs']), () => run(['git', '-C', 'dev/app', 'config', '--unset', 'core.sshCommand'])],
+    ['GIT_SSH_COMMAND', async () => {}, async () => {}, { GIT_SSH_COMMAND: 'ssh -i theirs' }],
+    ['GIT_SSH', async () => {}, async () => {}, { GIT_SSH: 'theirs' }],
+    ['an agent’s', async () => {}, async () => {}, { SSH_AUTH_SOCK: join(home, 'agent.sock') }],
+  ]
+  for (const [what, bring, take, env] of theirs) {
+    await bring()
+    await setUp('x', env)
+    expect(await goes('dev/app'), what).toBe('git@github.com:acme/app.git')
+    await take()
+  }
+  // An agent with nothing in it is no ssh of theirs.
+  await rm(join(home, 'holds-a-key'))
+  await setUp('x', { SSH_AUTH_SOCK: join(home, 'agent.sock') })
+  expect(await goes('dev/app')).toBe('https://github.com/acme/app.git')
 
   // Its credential helper, for every host, or for github.com: asked first or last, it answers, without the path it isn't used to.
   await stub('theirs', 'cat > "$HOME/told"; [[ $1 == get ]] && printf "username=me\\npassword=mine\\n"', SHIMS)
@@ -125,4 +149,63 @@ it('never asks with a Superego that can’t yet, and says so; and says when ther
   expect(got.code).not.toBe(0)
   expect(got.err).toContain('Superego: GitHub access needs a newer Superego on this VM')
   expect(await text('asked')).toBe('--help\n')
+})
+
+it('A1: every address this computer takes for a repository on github.com goes over HTTPS there, from its checkout', async () => {
+  for (const [i, origin] of [
+    'https://github.com/acme/app.git', 'https://me:secret@github.com/acme/app', 'git@github.com:acme/app.git', 'git@github.com:acme/app', 'ssh://git@github.com/acme/app.git',
+    'ssh://git@github.com:22/acme/app.git', 'ssh://git@ssh.github.com:443/acme/app.git', 'org-7@github.com:acme/app.git', 'ssh://git:secret@github.com/acme/app.git',
+  ].entries()) {
+    expect(repositoryOf(origin) ?? repositoryOf(withoutCredentials(origin)), origin).toBe('acme/app')
+    await rm(join(home, 'dev'), { recursive: true, force: true })
+    await checkout('dev/app', origin)
+    await setUp(`line ${i}`)
+    expect(await goes('dev/app'), origin).toMatch(/^https:\/\/github\.com\/acme\/app(\.git)?$/)
+    expect(await text('dev/app/.git/config'), origin).not.toContain('secret')
+  }
+})
+
+it('A4, O3: with nothing switched on, git and gh are as they’d be without it; on, only its own checkouts are changed; off again, nothing’s left', async () => {
+  await stub('gh', '[[ $1 == auth ]] && exit 1; echo real', SHIMS)
+  await checkout('dev/app', 'git@github.com:acme/app.git')
+  await checkout('dev/other', 'git@github.com:acme/other.git')
+  await checkout('dev/forge', 'git@forge.example:acme/app.git')
+  await run(['git', 'config', '--global', 'user.name', 'Mikkel'])
+  const files = () => Promise.all(['.gitconfig', 'dev/app/.git/config', 'dev/other/.git/config', 'dev/forge/.git/config'].map(text))
+  // Settings, whatever empty headings git leaves.
+  const settings = async () => (await files()).map((f) => f.split('\n').filter((l) => l.trim() && !(l.startsWith('[') && !/user|remote|core|receive/.test(l))))
+  const before = await files()
+  expect((await setUp('Off.', {}, [])).out).toBe('off\n')
+  expect(await files()).toEqual(before)
+  await expect(text('.local/bin/gh')).rejects.toThrow()
+  await expect(text('.superego-cloud/github')).rejects.toThrow()
+  expect(await text('.agents/AGENTS.md')).toContain('\nOff.\n')
+
+  expect((await setUp()).out).toBe('ready\n')
+  expect((await files()).slice(2)).toEqual(before.slice(2))
+  expect(await config('push.autoSetupRemote')).toEqual([])
+  expect(await config('push.autoSetupRemote', ['dev/app'])).toEqual(['true'])
+  expect(await goes('dev/app')).toBe('https://github.com/acme/app.git')
+  expect(await goes('dev/other')).toBe('git@github.com:acme/other.git')
+  // Another's, given to it too, has its own.
+  expect((await setUp('Both.', {}, ['acme/app', 'Acme/Other'])).out).toBe('ready\n')
+  expect(await goes('dev/other')).toBe('https://github.com/acme/other.git')
+  expect(await text('.local/bin/gh')).toContain('superego-cloud/github')
+
+  // What's theirs since stays, as what this set goes.
+  await run(['git', 'config', '--global', 'pull.rebase', 'true'])
+  expect((await setUp('Off.', {}, [])).out).toBe('off\n')
+  expect((await settings())[0]).toEqual([...(before[0]!.split('\n').filter((l) => l.trim())), '\trebase = true'])
+  expect((await settings()).slice(1)).toEqual(before.slice(1).map((f) => f.split('\n').filter((l) => l.trim())))
+  await expect(text('.local/bin/gh')).rejects.toThrow()
+  await expect(text('.superego-cloud/github')).rejects.toThrow()
+})
+
+it('O6: an alias that’s a shell command isn’t given the token; one of gh’s own commands is', async () => {
+  await stub('gh', 'case "$1 $2" in "auth token") exit 1 ;; "alias list") printf \'co: pr checkout\\nleak: "!env"\\nplain: !echo\\n\' ;; *) echo "ran $* ${GH_TOKEN:-none}" ;; esac', SHIMS)
+  await setUp()
+  for (const alias of ['leak', 'plain']) expect(await run(['gh', alias])).toEqual({ code: 4, out: '', err: `Superego: Gh ${alias} is an alias for a shell command, which isn't given the token: run what it does yourself.\n` })
+  expect((await run(['gh', 'co', '12'])).out).toBe('ran co 12 ghs_one.two\n')
+  expect((await run(['gh', 'pr', 'list'])).out).toBe('ran pr list ghs_one.two\n')
+  await expect(text('asked')).resolves.not.toContain('leak')
 })

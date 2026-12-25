@@ -366,6 +366,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
 
   superego.method(METHODS.github, async () => { await github.check(); return null })
   superego.method(METHODS.githubProject, async ({ id }) => await github.project(id) satisfies GitHubProject as unknown as Json, { params: obj({ id: str() }) })
+  superego.method(METHODS.githubAccess, async ({ id }) => await engine.githubAccess(id) as unknown as Json, { params: obj({ id: str() }) })
   superego.method(METHODS.work, async ({ id }) => engine.work(id) as unknown as Json, { params: obj({ id: str() }) })
 
   // Each spends money, runs code there, deletes, or gives access: the user's to do, never an agent's or an extension's.
@@ -388,8 +389,8 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({ organization: opt(str()) }), ({ organization }) => github.connect(organization))
   act(ACTIONS.githubCancel, 'Give up connecting GitHub', obj({}), async () => github.cancel())
   act(ACTIONS.githubDisconnect, 'Disconnect an account’s GitHub from cloud VMs', obj({ owner: str() }), ({ owner }) => github.disconnect(owner))
-  act(ACTIONS.githubAllow, 'Give a project’s cloud VMs access to GitHub, or take it back', obj({ project: str(), on: bool() }), ({ project, on }) => github.allow(project, on))
-  act(ACTIONS.githubOn, 'Give a cloud machine access to GitHub for another project, or take it back', obj({ id: str(), project: str(), on: bool() }), ({ id, project, on }) => engine.githubOn(id, project, on))
+  act(ACTIONS.githubAllow, 'Give a project’s cloud VMs access to a repository on GitHub, or take it back', obj({ project: str(), repository: str(), on: bool() }), ({ project, repository, on }) => github.allow(project, repository, on))
+  act(ACTIONS.githubOn, 'Give a cloud machine access to GitHub for another project, or take it back', obj({ id: str(), project: str(), repository: str(), on: bool() }), ({ id, project, repository, on }) => engine.githubOn(id, project, repository, on))
   act(ACTIONS.setup, 'Run .agents/setup again', obj({ id: str() }), ({ id }) => engine.rerunSetup(id))
   act(ACTIONS.update, 'Update Superego on a cloud machine', obj({ id: str() }), ({ id }) => engine.update(id))
   act(ACTIONS.forget, 'Delete a cloud template', obj({ snapshot: str() }), ({ snapshot }) => engine.forgetTemplate(snapshot))

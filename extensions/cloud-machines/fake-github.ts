@@ -35,12 +35,13 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
   const codes = new Map<string, FakeApp>()
   const tokens = new Map<string, FakeToken>()
   const pulls: FakePull[] = []
+  const pages = new Map<string, string>()
   const seen: { method: string; path: string; body?: unknown }[] = []
   /** Each account's one installation, of the App it owns: on which repositories (`all`: every one of its owner's). */
   const installations = new Map<string, { id: number; repositories: string[]; all?: boolean; suspended?: boolean }>()
   const ownerOf = (repository: string) => repository.split('/')[0]!.toLowerCase()
   /** `down`: nothing answers. `life`: how long a token is good for, in ms. `hold`: a token is made once it resolves. */
-  const state: { down: boolean; life: number; hold?: Promise<void>; revokeFails?: boolean; widen?: boolean; /** The App ends up another account's than the one it was asked for in. */ makesIn?: string } = { down: false, life: 3600_000 }
+  const state: { down: boolean; life: number; hold?: Promise<void>; revokeFails?: boolean; widen?: boolean; /** The App ends up another account's than the one it was asked for in. */ makesIn?: string; /** Listing an installation's repositories is refused so; an App's sign-in is. */ listing?: number; signIn?: number } = { down: false, life: 3600_000 }
   for (const name of repositories) {
     const dir = join(root, 'git', `${name}.git`)
     await mkdir(dir, { recursive: true })
@@ -57,7 +58,7 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
     const [head, body, signature] = (bearer(req) ?? '').split('.')
     if (!head || !body || !signature) return undefined
     const claims = JSON.parse(Buffer.from(body, 'base64url').toString()) as { iat: number; exp: number; iss: string }
-    const app = apps.find((a) => !a.deleted && (a.clientId === claims.iss || String(a.id) === claims.iss))
+    const app = apps.find((a) => (a.clientId === claims.iss || String(a.id) === claims.iss))
     const now = Date.now() / 1000
     if (!app || claims.iat > now || claims.exp < now || claims.exp > now + 600) return undefined
     return verify('RSA-SHA256', Buffer.from(`${head}.${body}`), createPublicKey(app.key), Buffer.from(signature, 'base64url')) ? app : undefined
@@ -110,8 +111,10 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
       return kind ? json(res, 200, { login: name, type: kind === 'person' ? 'User' : 'Organization' }) : json(res, 404, { message: 'Not Found' })
     }
     if (parts[0] === 'app' || (parts[0] === 'repos' && parts[3] === 'installation')) {
+      if (state.signIn) return json(res, state.signIn, { message: 'No' })
       const app = appOf(req)
       if (!app) return json(res, 401, { message: 'A JSON web token could not be decoded' })
+      if (app.deleted) return json(res, 404, { message: 'Integration not found' })
       // A private App knows its owner's repositories alone.
       const installation = installations.get(app.owner)
       const its = installation && { id: installation.id, account: { login: app.owner }, repository_selection: installation.all ? 'all' : 'selected', suspended_at: installation.suspended ? new Date().toISOString() : null }
@@ -121,6 +124,7 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
         return its && ownerOf(repository) === app.owner && has(repository) ? json(res, 200, its) : json(res, 404, { message: 'Not Found' })
       }
       if (parts[1] === 'installations' && parts[3] === 'access_tokens' && req.method === 'POST') {
+        if (state.listing && !body?.repositories) return json(res, state.listing, { message: 'Not Found' })
         if (state.hold) await state.hold
         if (!installation || String(installation.id) !== parts[2]) return json(res, 404, { message: 'Not Found' })
         const wanted = (body?.repositories as string[] | undefined)?.map((name) => `${app.owner}/${name}`)
@@ -235,8 +239,11 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
     suspend(suspended = true, owner = login) { const its = installations.get(owner); if (its) its.suspended = suspended },
     deleteApp() { for (const app of apps) app.deleted = true },
     /** The user, in the browser, from the page this computer opened: GitHub's form confirmed, and back. `alter` changes where they're sent back to. */
-    async confirm(page: string, alter: (back: string) => string = (back) => back) {
-      const text = await (await fetch(page)).text()
+    async confirm(page: string, alter: (back: string) => string = (back) => back, read: (text: string) => void = () => {}) {
+      // The page is there once: what a test does again is GitHub's part, and the way back.
+      const text = pages.get(page) ?? await (await fetch(page)).text()
+      pages.set(page, text)
+      read(text)
       const unescape = (s: string) => s.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c)))
       const action = unescape(/action="([^"]+)"/.exec(text)![1]!), manifest = unescape(/name="manifest" value="([^"]+)"/.exec(text)![1]!)
       const asked = await fetch(action, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ manifest }) })

@@ -86,6 +86,7 @@ if [[ $1 == threads ]]; then
   if [[ $* == *--snoozed* ]]; then echo '[]'; else cat "$HOME/threads.json" 2> /dev/null || echo '[]'; fi
   exit 0
 fi
+[[ $1 == --help ]] && { echo 'superego ask-home <question>'; exit 0; }
 echo "superego stub: $*" >> "$HOME/superego.calls"
 `
 

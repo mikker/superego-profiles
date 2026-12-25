@@ -1,15 +1,15 @@
 // GitHub access for the VMs, all of it decided here: the user's own Apps, one for each account their
 // repositories are in, and their keys; which projects they switched on; and
 // what a VM that asks is answered (`asked`, over the link it's reached by: MachineOwner.asked). A VM is known by the link
-// it asks over, its projects by this computer's record of it, and each one's repository by the `origin` of the project's
-// checkout here: what it says only picks among those. Its token is for that repository alone, lasts an hour at most, is
+// it asks over, its projects by this computer's record of it, and each one's repository by the `origin` of the
+// checkout here it came from, which must be one the user turned on by its name: what a VM says only picks among those. Its token is for that repository alone, lasts an hour at most, is
 // kept in memory, and is revoked as the VM sleeps or goes, as the switch goes off, or GitHub is disconnected.
 //
 // No token, nor the key, is ever in a value, a log, an error, a file (the key is in Superego's secret store) or a command.
 import { RpcError, type Json } from 'superego'
 import { createGitHub, GitHubError, isAccount, jwtOf, ownerOf, repositoryOf, sameOwner, sameRepository, type App, type GitHubHosts, type Installation, type Token } from './github-app.ts'
 import { connecting, whoCan, type Connecting } from './github-connect.ts'
-import type { GitHubProject, GitHubView } from './shared.ts'
+import type { GitHubProject, GitHubRepository, GitHubView } from './shared.ts'
 
 /** What a VM asks: its name, as `superego ask-home` there gives it. */
 export const QUESTION = 'cloud-machines.github'
@@ -19,12 +19,16 @@ const RENEW = 10 * 60_000
 /** Once connected, how often it's looked whether the App is on a repository yet, and for how long. */
 const LOOK_EVERY = 5_000, LOOK_FOR = 15 * 60_000
 
-/** What's kept on disk: each account's App, but its key; and the projects switched on, by id. */
-export type KeptGitHub = { apps: App[]; projects: string[] }
+/**
+ * What's kept on disk: each account's App, but its key; and what's switched on, a project by id for a repository by name, as
+ * the user saw it. A checkout that joins the project since, or one whose `origin` moves, isn't in that.
+ */
+export type Grant = { id: string; repository: string }
+export type KeptGitHub = { apps: App[]; projects: Grant[] }
 export const NO_GITHUB: KeptGitHub = { apps: [], projects: [] }
 
-/** A VM as this computer has it: its record's id, and the projects it's for. */
-export type Asking = { id: string; name: string; projects: { id?: string; name: string; source?: string }[] }
+/** A VM as this computer has it: its record's id, and the projects it's for: its own by the checkout here it came from (`source`), others by the repository the user gave it. */
+export type Asking = { id: string; name: string; projects: { id?: string; name: string; source?: string; repository?: string }[] }
 
 export type GitHubDeps = {
   hosts?: GitHubHosts
@@ -96,7 +100,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
           ...(on ? { repositories: on.names, ...(on.more ? { more: true as const } : {}), ...(on.all ? { all: true as const } : {}) } : {}), ...(wrong ? { problem: wrong } : {}),
         }
       }),
-      ...(open ? { connecting: { url: open.url, until: open.until, ...(open.organization ? { organization: open.organization, who: whoCan(open.organization) } : {}) } } : {}),
+      ...(open ? { connecting: { until: open.until, ...(open.organization ? { organization: open.organization, who: whoCan(open.organization) } : {}) } } : {}),
       ...(problem ? { problem } : {}),
     })
   }
@@ -174,19 +178,32 @@ export function createGitHubAccess(deps: GitHubDeps) {
     const known = () => JSON.stringify([...installed])
     const before = known()
     await Promise.all(kept.apps.filter((app) => !only || app === only).map(async (app) => {
+      const wrong = (words: string | undefined) => {
+        if (!there(app)) return
+        if (words === undefined) return void problems.delete(app.id)
+        if (problems.get(app.id) !== words) console.error(`cloud-machines: ${app.owner}: ${words}`)
+        problems.set(app.id, words)
+      }
+      let jwt: string
+      let list: Installation[]
       try {
-        const jwt = await signedIn(app)
-        const list: Installation[] = (await github.installations(jwt)).filter((i) => !i.suspended && sameOwner(i.owner, app.owner))
-        const each = await Promise.all(list.map((i) => github.repositories(jwt, i.id)))
-        if (!there(app)) return
-        installed.set(app.id, { all: list.some((i) => i.all), names: each.flatMap((e) => e.names).sort((a, b) => a.localeCompare(b)), more: each.some((e) => e.more) })
-        problems.delete(app.id)
+        jwt = await signedIn(app)
+        list = (await github.installations(jwt)).filter((i) => sameOwner(i.owner, app.owner))
       } catch (error) {
-        if (!there(app)) return
-        problems.set(app.id, error instanceof GitHubError && (error.status === 401 || error.status === 404)
-          ? 'GitHub no longer knows the App: it was deleted there. Disconnect it here, and connect again.'
+        const status = error instanceof GitHubError ? error.status : 0
+        return wrong(status === 404 ? 'GitHub no longer knows the App: it was deleted there. Disconnect it here, and connect again.'
+          : status === 401 ? `GitHub didn’t take the App’s sign-in (${message(error)}). If this computer’s clock is right, its key was taken away there: disconnect it here, and connect again.`
           : `Where the App is installed couldn’t be asked: ${message(error)}`)
-        console.error(`cloud-machines: ${app.owner}: ${problems.get(app.id)}`)
+      }
+      const active = list.filter((i) => !i.suspended)
+      try {
+        const each = await Promise.all(active.map((i) => github.repositories(jwt, i.id)))
+        if (!there(app)) return
+        installed.set(app.id, { all: active.some((i) => i.all), names: each.flatMap((e) => e.names).sort((a, b) => a.localeCompare(b)), more: each.some((e) => e.more) })
+        wrong(list.length > active.length ? 'Its installation is suspended on GitHub.' : undefined)
+      } catch (error) {
+        // What it was on is still the best there is to say.
+        wrong(`Which repositories the App is on couldn’t be asked: ${message(error)}`)
       }
     }))
     show()
@@ -205,8 +222,8 @@ export function createGitHubAccess(deps: GitHubDeps) {
   }
 
   /**
-   * An account's key and all that came of it gone from here, every token revoked first, and access off for the projects
-   * whose repository is its own (and any whose can't be told). The App stays at GitHub, to be deleted there.
+   * An account's key and all that came of it gone from here, every token revoked first, and access off for the
+   * repositories that are its own. The App stays at GitHub, to be deleted there.
    */
   async function disconnect(owner: string): Promise<void> {
     await load
@@ -217,13 +234,8 @@ export function createGitHubAccess(deps: GitHubDeps) {
     await deps.key.set(app.owner.toLowerCase(), null)
     for (const kind of [signed, installed, problems, looking]) kind.delete(app.id)
     connectProblem = undefined
-    const off = new Set<string>()
-    for (const id of kept.projects) {
-      const repository = await repositoryHere(id)
-      if (!repository || sameOwner(ownerOf(repository), app.owner)) off.add(id)
-    }
     kept.apps = kept.apps.filter((a) => a !== app)
-    kept.projects = kept.projects.filter((id) => !off.has(id))
+    kept.projects = kept.projects.filter((g) => !sameOwner(ownerOf(g.repository), app.owner))
     await save()
     // One asked for since.
     await revokeAll()
@@ -232,21 +244,27 @@ export function createGitHubAccess(deps: GitHubDeps) {
 
   // ── The switch ────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The repository of a project's checkout here: `source`, the folder a VM's came from, where that's still the project's; else the first of its folders that has one. */
-  async function repositoryHere(id: string, source?: string): Promise<string | undefined> {
-    const project = await deps.project(id)
-    if (!project) return undefined
-    const folders = [...(source && await deps.projectOf(source).catch(() => undefined) === id ? [source] : []), ...project.paths]
-    for (const dir of folders) {
-      const origin = await deps.origin(dir).catch(() => '')
-      if (origin) return repositoryOf(origin)
+  const isOn = (id: string, repository: string) => kept.projects.some((g) => g.id === id && sameRepository(g.repository, repository))
+  /** The repository on github.com a checkout here is of. */
+  const repositoryIn = async (dir: string) => repositoryOf(await deps.origin(dir).catch(() => ''))
+  /** Those of a project's checkouts here, each once. */
+  async function repositoriesOf(id: string): Promise<string[]> {
+    const found: string[] = []
+    for (const dir of (await deps.project(id))?.paths ?? []) {
+      const repository = await repositoryIn(dir)
+      if (repository && !found.some((r) => sameRepository(r, repository))) found.push(repository)
     }
-    return undefined
+    return found
+  }
+  /** The one a VM's own checkout is of: the folder here it came from, where that's still the project's; else the project's, if there's only one. */
+  async function repositoryHere(id: string, source?: string): Promise<string | undefined> {
+    if (source && await deps.projectOf(source).catch(() => undefined) === id) return repositoryIn(source)
+    const all = await repositoriesOf(id)
+    return all.length === 1 ? all[0] : undefined
   }
 
-  /** What stands in the way of a project's access, in words for its settings; `fix`, where that's done. */
-  async function lacking(repository: string | undefined): Promise<Pick<GitHubProject, 'missing' | 'fix'>> {
-    if (!repository) return { missing: 'Its origin isn’t a repository on github.com.' }
+  /** What stands in the way of access to a repository, in words for its settings; `fix`, where that's done. */
+  async function lacking(repository: string): Promise<Pick<GitHubRepository, 'missing' | 'fix'>> {
     const owner = ownerOf(repository)
     const app = appFor(owner)
     if (!app) {
@@ -271,22 +289,31 @@ export function createGitHubAccess(deps: GitHubDeps) {
     } catch (error) { console.error(`cloud-machines: whose account ${owner} is: ${message(error)}`); return true }
   }
 
+  /** A project's repositories, each with its own switch: those of its checkouts here, and any still on that none is of any more. */
   async function project(id: string): Promise<GitHubProject> {
     await load
-    const repository = await repositoryHere(id)
-    return { on: kept.projects.includes(id), ...(repository ? { repository } : {}), ...await lacking(repository) }
+    const here = await repositoriesOf(id)
+    const left = kept.projects.filter((g) => g.id === id && !here.some((r) => sameRepository(r, g.repository)))
+    return {
+      repositories: [
+        ...await Promise.all(here.map(async (repository) => ({ repository, on: isOn(id, repository), ...await lacking(repository) }))),
+        ...left.map((g) => ({ repository: g.repository, on: true, missing: `None of the project’s checkouts here is of ${g.repository} any more.` })),
+      ],
+    }
   }
 
-  async function allow(id: string, on: boolean): Promise<void> {
+  /** Turn a project's access on for one repository, the one the user was shown; or off. */
+  async function allow(id: string, repository: string, on: boolean): Promise<void> {
     await load
-    if (!await deps.project(id)) throw new RpcError('not_found', `No project ${id}`)
     if (on) {
-      const { missing } = await project(id)
+      if (!await deps.project(id)) throw new RpcError('not_found', `No project ${id}`)
+      if (!(await repositoriesOf(id)).some((r) => sameRepository(r, repository))) throw new RpcError('not_ready', `None of the project’s checkouts here is of ${repository}.`)
+      const { missing } = await lacking(repository)
       if (missing) throw new RpcError('not_ready', missing)
-      if (!kept.projects.includes(id)) kept.projects = [...kept.projects, id]
+      if (!isOn(id, repository)) kept.projects = [...kept.projects, { id, repository }]
       await save()
     } else {
-      kept.projects = kept.projects.filter((p) => p !== id)
+      kept.projects = kept.projects.filter((g) => !(g.id === id && sameRepository(g.repository, repository)))
       show()
       // Off from here, written down or not; what's out is taken back. A VM another project gives access asks for its own again.
       await Promise.all([deps.file.save(kept), revokeAll()])
@@ -294,15 +321,27 @@ export function createGitHubAccess(deps: GitHubDeps) {
     deps.changed()
   }
 
-  /** What a VM may have now, by this computer's record of it: each of its projects switched on, with its repository here. */
+  /** What a VM may have now, by this computer's record of it: of each of its projects, the repository its checkout is of here, or it was given; only if that very one is on. */
   async function granted(vm: Asking) {
     const found: { project: string; repository: string }[] = []
     for (const p of vm.projects) {
-      if (!p.id || !kept.projects.includes(p.id)) continue
-      const repository = await repositoryHere(p.id, p.source)
-      if (repository) found.push({ project: p.name, repository })
+      if (!p.id) continue
+      const { id } = p
+      const repository = p.repository === undefined ? await repositoryHere(id, p.source)
+        : (await repositoriesOf(id)).find((r) => sameRepository(r, p.repository!))
+      if (repository && isOn(id, repository)) found.push({ project: p.name, repository })
     }
     return found
+  }
+  /** Why a VM has none, in words for whoever works there. */
+  async function refusal(vm: Asking): Promise<string> {
+    const [its] = vm.projects.filter((p) => p.id)
+    if (!its) return 'GitHub access goes by project, and this VM has none.'
+    const here = its.repository ?? await repositoryHere(its.id!, its.source)
+    const on = kept.projects.filter((g) => g.id === its.id).map((g) => g.repository)
+    if (!here) return `The checkout of ${its.name} on your computer that this VM came from isn’t of a repository on github.com.`
+    if (!on.length) return `GitHub access is off for ${vm.projects.map((p) => p.name).join(', ')}: turn it on in its project settings, on your computer.`
+    return `GitHub access for ${its.name} is on for ${on.join(' and ')}, not ${here}, which its checkout here is of: turn that on too in its project settings, on your computer.`
   }
 
   // ── What a VM asks ────────────────────────────────────────────────────────────────────────────────────────────
@@ -313,13 +352,7 @@ export function createGitHubAccess(deps: GitHubDeps) {
     if (given !== undefined && (typeof given !== 'string' || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(given))) throw new RpcError('invalid_params', 'A repository is owner/name.')
     const mark = stamp(vm.id)
     const has = await granted(vm)
-    const names = vm.projects.map((p) => p.name).join(', ')
-    if (!has.length) {
-      if (!vm.projects.some((p) => p.id)) throw new RpcError('off', 'GitHub access goes by project, and this VM has none.')
-      throw new RpcError('off', kept.projects.some((id) => vm.projects.some((p) => p.id === id))
-        ? `The origin of ${names} on your computer isn’t a repository on github.com.`
-        : `GitHub access is off for ${names}: turn it on in its project settings, on your computer.`)
-    }
+    if (!has.length) throw new RpcError('off', await refusal(vm))
     const its = given === undefined ? has : has.filter((h) => sameRepository(h.repository, given))
     if (!its.length) throw new RpcError('not_allowed', `This VM’s GitHub access is for ${has.map((h) => h.repository).join(' and ')} alone, not ${String(given)}.`)
     if (its.length > 1 && its.some((h) => !sameRepository(h.repository, its[0]!.repository))) throw new RpcError('which', `This VM has access to ${its.map((h) => h.repository).join(' and ')}: run it in one’s checkout, or name it (gh -R).`)
@@ -330,7 +363,8 @@ export function createGitHubAccess(deps: GitHubDeps) {
     const jwt = await signedIn(app)
     let on: { id: number; suspended: boolean } | null
     try { on = await github.installationOf(jwt, repository, signal) } catch (error) {
-      if (error instanceof GitHubError && error.status === 401) throw new RpcError('not_connected', `GitHub no longer knows ${app.owner}’s App: connect it again in ${SETTINGS}.`)
+      if (error instanceof GitHubError && error.gone) throw new RpcError('not_connected', `GitHub no longer knows ${app.owner}’s App: connect it again in ${SETTINGS}.`)
+      if (error instanceof GitHubError && error.status === 401) throw new RpcError('not_connected', `GitHub didn’t take the sign-in of ${app.owner}’s App: see ${SETTINGS}.`)
       throw error
     }
     if (!on || on.suspended) {
@@ -418,6 +452,9 @@ export function createGitHubAccess(deps: GitHubDeps) {
 
   return {
     connect, disconnect, check, allow, project, asked, letGo, granted,
+    /** What's on, and which of it a VM has by its own checkout. */
+    grants: () => kept.projects.map((g) => ({ ...g })),
+    async ownOf(vm: Asking) { const [its] = vm.projects; return its?.id && its.repository === undefined ? { id: its.id, repository: await repositoryHere(its.id, its.source) } : undefined },
     cancel: () => { open?.close() },
     /** Whether a VM has access as far as is known without asking GitHub, and to what: what its agent is told. */
     async tells(vm: Asking): Promise<string[]> {

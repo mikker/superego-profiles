@@ -35,43 +35,50 @@ repositories they're to have, yours or an organization's. Off until you turn it 
 each project; which is yours alone to do.
 
 1. **Connect GitHub** (Settings → Cloud machines, or the page; or from a project's settings, for whose its repository is).
-   Pick your own account or name an organization: your browser goes to GitHub, which asks you to confirm a private App there: contents and pull requests to write; metadata, checks, actions and commit statuses to read. Not
-   workflows, not administration, no webhook. Its private key comes back to this computer, by a loopback address that's
-   there only for that (15 minutes at most) and takes only the answer it sent off for, and goes in Superego's secret store, each account's its own.
+   Pick your own account or name an organization: your browser goes to GitHub, which asks you to confirm a private App there: contents and pull requests to write; metadata, checks, actions and commit statuses to read.
+   Actions to read is so that an agent mending CI has the logs, which is every workflow run of the repository's, its logs and
+   artifacts. Not workflows, not administration, no webhook. Its private key comes back to this computer, by a loopback address that's
+   there only for that (15 minutes at most, its page shown once) and takes only the answer it sent off for, and goes in Superego's secret store, each account's its own. Do this
+   on the computer the VMs are made from: a browser elsewhere is told so.
    In an organization, only its owners and those they let manage all its GitHub Apps can make one. GitHub shows anyone else a
    page not found and tells Superego nothing, so it's said beforehand, and while it's waited for. Putting an App on an organization's
    repositories is its owners' too.
 2. **Choose repositories** on GitHub.
-3. **GitHub access on cloud VMs** in the project's settings. It says what's missing, if anything: an `origin` on github.com,
-   the App on it. A kept VM has it for the project it was made for; for others you put on it, turn each on there too
+3. **GitHub access on cloud VMs** in the project's settings, a switch for each repository its checkouts here are of. It turns on
+   the repository it names and no other: a checkout that joins the project later, or whose `origin` moves, is refused, with
+   words for it, until it's turned on too. It says what's missing, if anything: an `origin` on github.com, the App on it. A kept VM has it for the project it was made for; for others you put on it, turn each repository on there too
    (its ··· on the page, GitHub access…): what a VM says is on it isn't taken for it.
 
 On the VM, `git push` and `gh` then work from the thread's checkout: git has a credential helper for `https://github.com`
-(ssh addresses there go over HTTPS), and `gh` is run by a small wrapper. Each asks this computer for a token as it runs, over the link
+(in the checkouts of repositories that are on, ssh addresses go over HTTPS, unless an ssh of the VM's own is set up), and `gh` is run by a small wrapper.
+With no repository on for a VM, nothing of git's or gh's is changed there, and turned off again it's all taken back. Each asks this computer for a token as it runs, over the link
 Superego has to the VM; the agents are told in their standing instructions (`~/.agents/AGENTS.md`) whether they may, and to only
 when asked.
 
-- **What a token is good for**: that project's repository alone, for an hour at most. Which that is, is worked out here, from
-  what this computer knows of the VM and the `origin` of the project's checkout here; what the VM says only picks among
+- **What a token is good for**: one repository you turned on, for an hour at most. Which that is, is worked out here, from
+  what this computer knows of the VM and the `origin` of the checkout here it came from; what the VM says only picks among
   those. The switch and the App's being installed are checked each time.
 - **When it's over**: a token is revoked as the VM sleeps, is deleted or let go of, as a project's switch goes off (every VM's then, those still
   allowed ask anew), as an account is disconnected (likewise), and as Superego here stops. One that can't be revoked then is tried again. If
   this computer dies with one out, it ends by itself within the hour.
-- **Where it is**: in memory here, and in the git or gh it was made for. Not on a disk, in a log, a template or a transcript.
+- **Where it is**: in memory here, and in the git or gh it was made for; gh has it in its environment, and so has what gh runs
+  (git and its hooks, an editor, a pager, an extension). A gh alias that's a shell command is refused. Not on a disk, in a log, a template or a transcript.
   But an agent there may ask for one as git does, and could show it: `gh auth token` is refused, asking for it by hand isn't.
 - **What it can do that you may not expect**: push to *any* branch GitHub doesn't protect, `main` too, force-pushes and
   deletions included, and merge a pull request. Protect `main` on GitHub to have that refused. It can't push a commit that changes a workflow file.
 - **Whose name**: commits are yours, by name and email; pull requests and comments are the App's bot's (`<App>[bot]`).
 - **Whose repositories**: a private App goes only on its own account's, so each account has one, picked by whose the
   project's repository is. Someone else's own account is theirs alone to connect.
-- **This computer asleep, offline or restarting**: git and gh there fail at once, saying so, and never ask for a password.
+- **This computer asleep, offline or restarting**: git and gh there stop, saying so, and never ask for a password: at once
+  when the connection is known to be gone, after some 20 seconds when it only seems up.
   Nothing is kept for them there. Archiving is as ever: branches come home, pushed or not.
-- **What a project brings wins**: a credential helper, an ssh key or `~/.netrc` its setup leaves, a `GH_TOKEN` or `GITHUB_TOKEN` in the
+- **This computer's ssh**: nothing of it is forwarded to a VM (its agent, X11, tickets, ports), whatever your ssh config says.
+- **What a project brings wins**: a credential helper, an ssh of its own (a key, settings for github.com, `core.sshCommand`, `GIT_SSH`, an agent) or `~/.netrc` its setup leaves, a `GH_TOKEN` or `GITHUB_TOKEN` in the
   environment (for gh), a gh that's signed in. With another credential helper for github.com, git gets nothing from here:
   it would hand that helper the token to keep.
-- `.agents/setup` runs before the VM is linked to, so it has no access; `.agents/resume` does.
+- `.agents/setup` runs before the VM is linked to, so it has no access; `.agents/resume` does, the first time too.
 
-**Disconnect…**, for each account, revokes what's out, forgets its key and turns off the projects whose repository is that
+**Disconnect…**, for each account, revokes what's out, forgets its key and turns off the repositories that are that
 account's; the App itself is yours to delete on GitHub, where it leads you.
 
 ## A thread's own VM
@@ -127,7 +134,7 @@ As [Amp's orbs](https://ampcode.com/docs/orbs/customizing) run them, so the same
   is stopped when it ends (it runs in a transient systemd unit), except what systemd owns (`sudo systemctl enable --now
   postgresql`). Its output is streamed to the page (Setup log) and kept. A failure leaves the machine usable, marked
   "setup failed", and never saved as a template.
-- `.agents/resume` (executable, optional) runs after the machine is made and after every wake: waited for 10 seconds,
+- `.agents/resume` (executable, optional) runs after the machine is made and linked to, and after every wake: waited for 10 seconds,
   then left to carry on. A failure is a warning on the machine, not a stop.
 - **Only on machines this extension made.** Both run only through Cubicle's API on a Box carrying this machine's label,
   and refuse to run anywhere without the mark it leaves on each Box it makes (`box/guard.sh`): never on your computer

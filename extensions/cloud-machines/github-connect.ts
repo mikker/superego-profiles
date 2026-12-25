@@ -30,6 +30,8 @@ export async function connecting(github: GitHub, { organization, made, over, las
   const page = randomBytes(24).toString('base64url')
   const state = randomBytes(32).toString('base64url')
   let origin = ''
+  /** Shown once: it holds the `state`, for one browser. */
+  let shown = false
   let taken = false
   let closed = false
 
@@ -46,7 +48,9 @@ export async function connecting(github: GitHub, { organization, made, over, las
     const url = new URL(req.url ?? '/', 'http://x')
     // Another name for this address is a page elsewhere reaching in.
     if (req.headers.host !== origin.slice('http://'.length) || req.method !== 'GET') return answer(res, 403, '<p>Not here.</p>')
-    if (url.pathname === `/${page}` && !taken) {
+    if (url.pathname === `/${page}`) {
+      if (shown) return answer(res, 410, '<p>This page was opened already. Start again from Superego’s Settings.</p>')
+      shown = true
       return answer(res, 200, `<form method="post" action="${escape(github.newUrl(state, organization))}"><input type="hidden" name="manifest" value="${escape(JSON.stringify(manifestOf(`${origin}/made`)))}"><p>GitHub asks you next to confirm the App${organization ? `, in ${escape(organization)}. ${escape(whoCan(organization))} Others are shown a page not found` : ''}.</p><button>Go on to GitHub</button></form>${organization ? '' : '<script>document.forms[0].submit()</script>'}`)
     }
     if (url.pathname !== '/made') return answer(res, 404, '<p>Nothing here.</p>')

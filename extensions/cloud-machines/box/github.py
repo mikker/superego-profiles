@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 # git and gh on this VM, asking the user's computer for GitHub access as each is run: `superego ask-home` there answers
-# with a token for one repository, good for an hour at most, or says why not. It's handed to that git or gh and kept
-# nowhere: not in a file, nor any other process's environment. git runs it as its credential helper for
+# with a token for one repository, good for an hour at most, or says why not. It's handed to that git or gh, and never
+# written down. gh has it in its environment, and so has all that gh runs: git and its hooks, an editor, a pager, an
+# extension. An alias that's a shell command of its own is refused it. git runs this as its credential helper for
 # https://github.com (`github git get`); ~/.local/bin/gh is `github gh …`, which runs the real gh.
+#
+# `on <checkout> <repository>…` sets that up, and `off` takes away all that `on` ever set, as written in github.json:
+# this user's git asks here for github.com; and in the checkouts of those repositories, a plain `git push` of a new branch
+# makes its upstream, and an ssh address goes over HTTPS, where there's no ssh of theirs to use.
 #
 # What a project's setup or the VM's environment brought wins: another credential helper (then this one gives nothing,
 # as git would have that helper keep it), a token in the environment, a gh that's signed in.
-import json, os, re, subprocess, sys
+import glob, json, os, re, shlex, subprocess, sys
 from urllib.parse import urlsplit
 
 HOME = os.path.expanduser('~')
 STATE = os.path.join(HOME, '.superego-cloud')
 WAIT = 30
 OURS = 'superego-cloud/github'
+SET = os.path.join(STATE, 'github.json')
+STAND_IN = os.path.join(HOME, '.local', 'bin', 'gh')
 
 
 class Refused(Exception):
@@ -110,7 +117,15 @@ def real_gh():
     return None
 
 
-ADDRESS = re.compile(r'^(?:https?://(?:[^/@]*@)?github\.com/|(?:ssh://)?git@github\.com[:/]|github\.com/)?([\w.-]+/[\w.-]+?)(?:\.git)?/?$', re.I)
+# As the user's computer knows them too (github-app.ts's repositoryOf): the ways git has to say a repository on github.com.
+SSH = re.compile(r'^(?:(?:ssh://)?[^/@:]+@github\.com[:/](?:22/)?|ssh://[^/@]+@ssh\.github\.com:443/)([\w.-]+/[\w.-]+?)(\.git)?/?$', re.I)
+HTTPS = re.compile(r'^https?://(?:[^/@]*@)?(?:www\.)?github\.com(?::443)?/([\w.-]+/[\w.-]+?)(\.git)?/?$', re.I)
+SSH_HOSTS = ['git@github.com:', 'ssh://git@github.com/', 'ssh://git@github.com:22/', 'ssh://git@ssh.github.com:443/']
+
+
+def repository_of(address):
+    m = SSH.match(address) or HTTPS.match(address)
+    return m.group(1) if m else None
 
 
 def named(args):
@@ -127,12 +142,21 @@ def named(args):
             break
     said = said or os.environ.get('GH_REPO')
     if said:
-        m = ADDRESS.match(said)
-        return m.group(1) if m else False
+        return repository_of(said) or (m.group(1) if (m := re.match(r'^(?:github\.com/)?([\w.-]+/[\w.-]+)$', said, re.I)) else False)
     # A folder's or another host's says nothing: home knows it when there's only one.
-    origin = git('config', '--get', 'remote.origin.url').stdout.decode('utf-8', 'replace').strip()
-    m = ADDRESS.match(origin) if 'github.com' in origin.lower() else None
-    return m.group(1) if m else None
+    return repository_of(git('config', '--get', 'remote.origin.url').stdout.decode('utf-8', 'replace').strip())
+
+
+# gh's own commands, which no alias takes the place of.
+COMMANDS = {'agent-task', 'api', 'attestation', 'auth', 'browse', 'cache', 'codespace', 'extension', 'gist', 'gpg-key', 'issue', 'label', 'licenses', 'org', 'pr', 'preview', 'project', 'release', 'repo', 'ruleset', 'run', 'search', 'secret', 'skill', 'ssh-key', 'status', 'variable', 'workflow'}
+
+
+def shell_alias(real, word):
+    """Whether a word is an alias for a shell command of its own (`gh alias set --shell`), which would be run with the token."""
+    if word in COMMANDS:
+        return False
+    listed = subprocess.run([real, 'alias', 'list'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=WAIT).stdout.decode('utf-8', 'replace')
+    return any(line.startswith(f'{word}:') and line[len(word) + 1:].strip().strip('\'"').startswith('!') for line in listed.splitlines())
 
 
 def gh(args):
@@ -155,10 +179,104 @@ def gh(args):
     if words[:2] == ['auth', 'setup-git']:
         print('git is set up for GitHub here already.')
         return
+    if shell_alias(real, words[0]):
+        raise Refused(f"gh {words[0]} is an alias for a shell command, which isn't given the token: run what it does yourself.")
     repository = named(args)
     if repository is False:
         run(env)
     run({**env, 'GH_TOKEN': home(repository)['token']})
+
+
+def config(where, *args):
+    """git's settings: this user's own (None), or a checkout's."""
+    return git(*(['config', '--global'] if where is None else ['-C', where, 'config', '--local']), *args)
+
+
+def undo():
+    """Everything `on` set, and nothing else: whatever else is there is theirs."""
+    try:
+        with open(SET) as f:
+            was = json.load(f)
+    except FileNotFoundError:
+        return
+    for where, key, value in was['set']:
+        if where is None or os.path.isdir(where):
+            config(where, '--fixed-value', '--unset-all', key, value)
+    if was.get('gh'):
+        try:
+            with open(STAND_IN) as f:
+                its = OURS in f.read(4096)
+            if its:
+                os.remove(STAND_IN)
+        except (OSError, UnicodeDecodeError):
+            pass
+    os.remove(SET)
+
+
+def has_ssh(checkout):
+    """Whether there's an ssh of theirs for github.com: a command, settings or a key of its own, here or in an agent."""
+    if os.environ.get('GIT_SSH_COMMAND') or os.environ.get('GIT_SSH') or git('-C', checkout, 'config', '--get', 'core.sshCommand').returncode == 0:
+        return True
+    for path_ in glob.glob(os.path.join(HOME, '.ssh', '*')):
+        try:
+            with open(path_, errors='replace') as f:
+                text = f.read(65536)
+        except OSError:
+            continue
+        if 'PRIVATE KEY' in text or (os.path.basename(path_) == 'config' and 'github.com' in text.lower()):
+            return True
+    if os.environ.get('SSH_AUTH_SOCK'):
+        try:
+            return subprocess.run(['ssh-add', '-l'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return False
+
+
+def on(own, repositories):
+    undo()
+    done, gh_ours = [], False
+    wanted = {r.lower() for r in repositories}
+
+    def put(where, key, value):
+        config(where, '--add', key, value)
+        done.append([where, key, value])
+        # As it goes: cut short, all of it is known to be taken away.
+        with open(SET + '.new', 'w') as f:
+            json.dump({'set': done, 'gh': gh_ours}, f)
+        os.replace(SET + '.new', SET)
+
+    put(None, 'credential.https://github.com.helper', f"!{shlex.quote(os.path.join(STATE, 'github'))} git")
+    # Told which repository it's for, it asks for that one.
+    put(None, 'credential.https://github.com.useHttpPath', 'true')
+    # A gh of theirs in its place is left there.
+    if not os.path.lexists(STAND_IN):
+        with open(STAND_IN, 'w') as f:
+            f.write('#!/bin/sh\nexec "$HOME/.superego-cloud/github" gh "$@"\n')
+        os.chmod(STAND_IN, 0o755)
+        gh_ours = True
+    # Its own checkout, and where the others are: beside it, or in the home folder.
+    folders = {os.path.join(HOME, own)} if own else set()
+    folders |= {os.path.dirname(p) for at in ('dev/*/.git', '*/.git') for p in glob.glob(os.path.join(HOME, at)) if os.path.isdir(p)}
+    for checkout in sorted(folders):
+        lines = git('-C', checkout, 'config', '--local', '--get-regexp', r'^remote\..*\.url$').stdout.decode('utf-8', 'surrogateescape').splitlines()
+        addresses = [line.split(' ', 1)[1] for line in lines if ' ' in line]
+        if not any((repository_of(a) or '').lower() in wanted for a in addresses):
+            continue
+        if git('-C', checkout, 'config', '--get', 'push.autoSetupRemote').returncode != 0:
+            put(checkout, 'push.autoSetupRemote', 'true')
+        if has_ssh(checkout):
+            continue
+        for host in SSH_HOSTS:
+            put(checkout, 'url.https://github.com/.insteadOf', host)
+        for address in addresses:
+            m = SSH.match(address)
+            # As another user than git, which none of those is.
+            if m and not any(address.lower().startswith(host) for host in SSH_HOSTS):
+                put(checkout, f"url.https://github.com/{m.group(1)}{m.group(2) or ''}.insteadOf", address)
+    # What's written down has the stand-in too, set or not.
+    with open(SET, 'w') as f:
+        json.dump({'set': done, 'gh': gh_ours}, f)
 
 
 def main():
@@ -168,6 +286,10 @@ def main():
             credential(args[0] if args else '')
         elif what == 'gh':
             gh(args)
+        elif what == 'on':
+            on(args[0], args[1:])
+        elif what == 'off':
+            undo()
         elif what == 'which':
             found = real_gh()
             print(found or '')

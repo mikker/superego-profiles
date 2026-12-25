@@ -38,7 +38,7 @@ export const ACTIONS = {
   githubAllow: 'cloud-machines.allowGitHub', githubOn: 'cloud-machines.githubProjects',
   update: 'cloud-machines.updateSuperego', rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
 } as const
-export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work', github: 'cloud-machines.checkGitHub', githubProject: 'cloud-machines.githubProject' } as const
+export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work', github: 'cloud-machines.checkGitHub', githubProject: 'cloud-machines.githubProject', githubAccess: 'cloud-machines.githubAccess' } as const
 /** The settings section of what's copied to new machines, and what the window draws of it (`copies`). */
 export const COPIES = 'cloud-machines.copies'
 export type CopyRow = { key: string; title: string; detail: string; on: boolean; missing?: true }
@@ -49,15 +49,19 @@ export const VALUE = 'cloud-machines.machines'
 export const GITHUB = 'cloud-machines.github'
 /** An App as the window has it: whose, where it's put on repositories (`install`) and deleted (`settings`), and those it's on, as last asked (`all` of its account's, `more` than are named). */
 export type GitHubApp = { owner: string; organization?: true; name: string; install: string; settings: string; repositories?: string[]; more?: true; all?: true; problem?: string }
-/** GitHub access as the window has it: an App for each account connected; the page to go on at while one is being made (`who` can, in an organization); the projects switched on. */
+/** GitHub access as the window has it: an App for each account connected; whether one is being made (`who` can, in an organization), by a page only whoever asked for it knows; what's switched on, a project for a repository. */
 export type GitHubView = {
-  projects: string[]
+  projects: { id: string; repository: string }[]
   apps: GitHubApp[]
-  connecting?: { url: string; until: number; organization?: string; who?: string }
+  connecting?: { until: number; organization?: string; who?: string }
   problem?: string
 }
-/** A project's access: on or off, its repository, and what stands in the way of it, with where that's done: on GitHub (`url`), or by connecting the repository's owner. */
-export type GitHubProject = { on: boolean; repository?: string; missing?: string; fix?: { label: string; url?: string; connect?: { owner: string; organization?: true } } }
+/** A repository of a project's: its access on or off, and what stands in the way of it, with where that's done: on GitHub (`url`), or by connecting its owner. */
+export type GitHubRepository = { repository: string; on: boolean; missing?: string; fix?: { label: string; url?: string; connect?: { owner: string; organization?: true } } }
+/** A project's repositories on github.com, by its checkouts here. */
+export type GitHubProject = { repositories: GitHubRepository[] }
+/** What's switched on, and whether a kept machine has it: by its own project's checkout, or given to it (`on`). */
+export type GitHubAccessRow = { project: string; name: string; repository: string; own: boolean; on: boolean }
 export const PAGE = 'cloud-machines.page'
 
 /** The label every Box it makes carries, its value this daemon's machine id: what it lists, sleeps and deletes by. */
@@ -97,8 +101,6 @@ export type MachineView = {
   provider: string
   /** The core has the say over it: it wakes and deletes it. */
   owned?: true
-  /** The projects besides its own it was given GitHub access for, by id: a kept one's. */
-  github?: string[]
   /** The one thread it's for (a start's id until it's one). */
   thread?: string
   environment?: string

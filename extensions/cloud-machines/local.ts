@@ -23,8 +23,10 @@ export const git: Git = {
         cwd, stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env, GIT_TERMINAL_PROMPT: '0',
-          // The user's key, never a prompt; the gateway's key pinned before (pinHostKey), never taken on trust.
-          GIT_SSH_COMMAND: 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=15',
+          // The user's key, never a prompt; the gateway's key pinned before (pinHostKey), never taken on trust. Nothing of
+          // this computer's forwarded there (their ssh agent, X11, tickets, ports), whatever their ssh config says, nor by a
+          // connection of theirs that's up already.
+          GIT_SSH_COMMAND: 'ssh -a -x -k -o ClearAllForwardings=yes -o Tunnel=no -o ControlMaster=no -o ControlPath=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=15',
         },
       })
       let out = '', err = ''
@@ -55,12 +57,12 @@ export async function setupHashAt(g: Git, dir: string, commit: string): Promise<
   return text === null ? null : createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
-/** Where a checkout's from, without any credentials in it (a token in an https URL): it goes into a Box's commands. */
+/** Where a checkout's from, without any credentials in it (a token in an https URL, a password in any): it goes into a Box's commands. An ssh address keeps its user, which is part of it. */
 export async function originOf(g: Git, dir: string) {
   return withoutCredentials(await g.run(dir, ['remote', 'get-url', 'origin']).catch(() => ''))
 }
 export function withoutCredentials(url: string) {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1')
+  return url.replace(/^(https?:\/\/)[^/@]*@/i, '$1').replace(/^([a-z][a-z0-9+.-]*:\/\/[^/:@]*):[^/@]*@/i, '$1@')
 }
 
 export async function identityOf(g: Git, dir: string) {

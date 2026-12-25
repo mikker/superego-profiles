@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { fakeMachine, mountUi, testThread, type TestWindow } from 'superego/testing'
 import { defineUiExtension } from 'superego/ui'
 import ui, { Copies } from './ui.tsx'
-import { about, ACTIONS, COPIES, GITHUB, KEY, METHODS, VALUE, type GitHubProject, type GitHubView, type MachineView, type Overview } from './shared.ts'
+import { about, ACTIONS, COPIES, GITHUB, KEY, METHODS, VALUE, type GitHubRepository, type GitHubView, type MachineView, type Overview } from './shared.ts'
 
 const HOUR = 3600_000
 const DAY = 24 * HOUR
@@ -222,10 +222,12 @@ const APP = { name: 'superego-vms-1a2b3c', owner: 'acme', install: 'https://gith
 const GLOBEX = { name: 'superego-vms-4d5e6f', owner: 'globex', organization: true as const, install: 'https://github.com/apps/superego-vms-4d5e6f/installations/new', settings: 'https://github.com/organizations/globex/settings/apps/superego-vms-4d5e6f/advanced' }
 
 it('connects an account or an organization from the page, lists each with its repositories, and lets one go once asked', async () => {
+  let asked = 0
   const { home } = await open(OVERVIEW, {
     values: { [VALUE]: OVERVIEW as never, jobs: {}, [GITHUB]: { apps: [], projects: [] } satisfies GitHubView as never },
     methods: {
       [METHODS.options]: () => OPTIONS, [METHODS.github]: () => null,
+      [METHODS.githubAccess]: () => { if (asked++ === 0) throw new Error('It couldn’t be read'); return [{ project: 'p1', name: 'Hamster Farm', repository: 'acme/farm', own: true, on: false }, { project: 'p2', name: 'Superego', repository: 'globex/app', own: false, on: false }] },
       ...Object.fromEntries(Object.values(ACTIONS).map((id) => [id, () => id === ACTIONS.githubConnect ? { url: 'http://127.0.0.1:5000/page' } : null])),
     },
   })
@@ -246,9 +248,13 @@ it('connects an account or an organization from the page, lists each with its re
   expect([...dialog()!.querySelectorAll('option')].map((o) => o.textContent)).toEqual(['Your own account', 'An organization’s'])
   await press(button('Go on to GitHub'))
   expect(ran(home)).toContainEqual({ id: ACTIONS.githubConnect, params: {} })
-  expect(opened).toHaveBeenCalledWith('http://127.0.0.1:5000/page', '_blank', 'noopener,noreferrer')
-  expect(dialog()).toBeNull()
-  home.setValue(GITHUB, { apps: [], projects: [], connecting: { url: 'http://127.0.0.1:5000/page', until: 0 } } satisfies GitHubView as never)
+  // This window is a browser's, on the computer itself: a page opens there by a press alone.
+  expect(opened).not.toHaveBeenCalled()
+  const link = [...dialog()!.querySelectorAll('a')].find((a) => a.textContent === 'Open GitHub')!
+  expect(link.getAttribute('href')).toBe('http://127.0.0.1:5000/page')
+  await press(link)
+  await ui$!.until(() => dialog() === null, 'the dialog gone')
+  home.setValue(GITHUB, { apps: [], projects: [], connecting: { until: 0 } } satisfies GitHubView as never)
   await ui$!.until(() => said().includes('Confirm the App in the browser on this computer'), 'confirming')
   await press(button('Cancel'))
   expect(ran(home)).toContainEqual({ id: ACTIONS.githubCancel, params: {} })
@@ -267,10 +273,11 @@ it('connects an account or an organization from the page, lists each with its re
   await look('github-organization')
   await press(button('Go on to GitHub'))
   expect(ran(home)).toContainEqual({ id: ACTIONS.githubConnect, params: { organization: 'globex' } })
-  home.setValue(GITHUB, { apps: [{ ...APP, repositories: [] }], projects: [], connecting: { url: 'http://127.0.0.1:5000/page', until: 0, organization: 'globex', who: 'Only globex’s owners can.' } } satisfies GitHubView as never)
+  await press([...dialog()!.querySelectorAll('a')].find((a) => a.textContent === 'Open GitHub')!)
+  home.setValue(GITHUB, { apps: [{ ...APP, repositories: [] }], projects: [], connecting: { until: 0, organization: 'globex', who: 'Only globex’s owners can.' } } satisfies GitHubView as never)
   await ui$!.until(() => said().includes('Confirm the App for globex in the browser') && said().includes('Page not found on GitHub? Only globex’s owners can.'), 'who can')
   await look('github-confirm')
-  home.setValue(GITHUB, { projects: ['p1', 'p2'], apps: [{ ...APP, repositories: ['acme/farm', 'acme/barn'] }, { ...GLOBEX, all: true, repositories: ['globex/app'] }] } satisfies GitHubView as never)
+  home.setValue(GITHUB, { projects: [{ id: 'p1', repository: 'acme/farm' }, { id: 'p2', repository: 'globex/app' }], apps: [{ ...APP, repositories: ['acme/farm', 'acme/barn'] }, { ...GLOBEX, all: true, repositories: ['globex/app'] }] } satisfies GitHubView as never)
   await ui$!.until(() => document.querySelectorAll('.cm-github [data-owner]').length === 2, 'both')
   expect([...document.querySelectorAll('.cm-github [data-owner]')].map((r) => [r.querySelector('.cm-row__name')!.textContent, r.querySelector('.cm-row__stands')!.textContent])).toEqual([
     ['acme', 'superego-vms-1a2b3c · on farm, barn'], ['globex', 'superego-vms-4d5e6f · all repositories'],
@@ -280,12 +287,15 @@ it('connects an account or an organization from the page, lists each with its re
   await press(button('More for beefy'))
   await pick('GitHub access…')
   const switches = () => [...document.querySelectorAll('[role="dialog"] [role="switch"]')]
+  // A8: what's in the way of listing them is said, with a way on.
+  await ui$!.until(() => dialog()?.textContent?.includes('It couldn’t be read') === true, 'why there’s nothing')
+  await press(button('Try again'))
   await ui$!.until(() => switches().length === 2, 'its projects')
   // Its own by that project's switch alone.
-  expect(switches().map((x) => [x.getAttribute('aria-label'), x.getAttribute('aria-checked')])).toEqual([['Hamster Farm', 'true'], ['Superego', 'false']])
+  expect(switches().map((x) => [x.getAttribute('aria-label'), x.getAttribute('aria-checked')])).toEqual([['acme/farm', 'true'], ['globex/app', 'false']])
   await look('github-kept')
   await press(switches()[1]!)
-  expect(ran(home)).toContainEqual({ id: ACTIONS.githubOn, params: { id: 'cm-3', project: 'p2', on: true } })
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubOn, params: { id: 'cm-3', project: 'p2', repository: 'globex/app', on: true } })
   await press([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Close')!)
 
   await press(button('Disconnect…', 1))
@@ -299,40 +309,89 @@ it('connects an account or an organization from the page, lists each with its re
   expect(document.querySelector('.cm-github__note a')!.getAttribute('href')).toBe(GLOBEX.settings)
 })
 
-it('a project’s settings have its switch, off; or say what’s missing, with where that’s done', async () => {
-  let its: GitHubProject = { on: false, repository: 'globex/farm', missing: 'GitHub isn’t connected for globex.', fix: { label: 'Connect globex', connect: { owner: 'globex', organization: true } } }
+it('a project’s settings have a switch for each repository its checkouts are of, off; or say what’s missing, with where that’s done', async () => {
+  let its: GitHubRepository[] = [{ on: false, repository: 'globex/farm', missing: 'GitHub isn’t connected for globex.', fix: { label: 'Connect globex', connect: { owner: 'globex', organization: true } } }]
   const project = { id: 'p1', name: 'Hamster Farm', settings: {}, paths: ['/farm'], createdAt: 0, updatedAt: 0 }
   const home = fakeMachine({
     id: 'local', label: 'mac', extensions: ['cloud-machines'], values: { [GITHUB]: { projects: [], apps: [{ ...APP, repositories: [] }] } satisfies GitHubView as never },
-    methods: { [METHODS.githubProject]: () => its, [ACTIONS.githubAllow]: () => null, [ACTIONS.githubConnect]: () => ({ url: 'http://127.0.0.1:5000/page' }) },
+    methods: { [METHODS.githubProject]: () => ({ repositories: its }), [ACTIONS.githubAllow]: () => null, [ACTIONS.githubConnect]: () => ({ url: 'http://127.0.0.1:5000/page' }) },
   })
   window.open = vi.fn()
   ui$ = await mountUi({ extensions: [ui], machines: [home] })
   await ui$.render({ slot: 'project.settings', props: { project } as never, thread: testThread({ id: 't1' }) })
   const row = () => document.querySelector('.project-setting')!
-  const flip = () => row().querySelector<HTMLButtonElement>('[role="switch"]')!
-  // Connected from here, the organization is the repository's.
+  const flip = (at = 0) => document.querySelectorAll<HTMLButtonElement>('.project-setting [role="switch"]')[at]!
+  // Connected from here, in the app, the organization is the repository's.
+  const at = window.location.href
+  const move = (url: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url)
+  move('file:///Applications/Superego.app/index.html')
   await ui$.until(() => row().textContent!.includes('GitHub isn’t connected for globex.'), 'whose')
   await look('github-project-connect')
   await press(button('Connect globex…'))
   expect((document.querySelector('[role="dialog"] input') as HTMLInputElement).value).toBe('globex')
   await press(button('Go on to GitHub'))
   expect(ran(home)).toContainEqual({ id: ACTIONS.githubConnect, params: { organization: 'globex' } })
-  home.setValue(GITHUB, { projects: [], apps: [], connecting: { url: 'x', until: 0, organization: 'globex', who: 'Only its owners can.' } } satisfies GitHubView as never)
+  // It opens by itself.
+  expect(window.open).toHaveBeenCalledWith('http://127.0.0.1:5000/page', '_blank', 'noopener,noreferrer')
+  move(at)
+  home.setValue(GITHUB, { projects: [], apps: [], connecting: { until: 0, organization: 'globex', who: 'Only its owners can.' } } satisfies GitHubView as never)
   await ui$.until(() => row().textContent!.includes('Confirm the App for globex'), 'being connected')
-  its = { on: false, repository: 'globex/farm', missing: 'The App isn’t on globex/farm.', fix: { label: 'Add it on GitHub', url: GLOBEX.install } }
+  its = [{ on: false, repository: 'globex/farm', missing: 'The App isn’t on globex/farm.', fix: { label: 'Add it on GitHub', url: GLOBEX.install } }]
   home.setValue(GITHUB, { projects: [], apps: [{ ...GLOBEX, repositories: [] }] } satisfies GitHubView as never)
   await ui$.until(() => row().textContent!.includes('The App isn’t on globex/farm.'), 'what’s missing')
   expect(row().querySelector('a')!.getAttribute('href')).toBe(GLOBEX.install)
   expect(flip().hasAttribute('data-disabled') || flip().disabled).toBe(true)
-  its = { on: false, repository: 'globex/farm' }
+  // Checkouts of two: each by its name.
+  its = [{ on: false, repository: 'globex/farm' }, { on: false, repository: 'globex/barn' }]
   home.setValue(GITHUB, { projects: [], apps: [{ ...GLOBEX, repositories: ['globex/farm'] }] } satisfies GitHubView as never)
-  await ui$.until(() => row().textContent!.includes('can push to globex/farm'), 'ready')
-  expect(flip().getAttribute('aria-checked')).toBe('false')
-  await press(flip())
-  expect(ran(home)).toContainEqual({ id: ACTIONS.githubAllow, params: { project: 'p1', on: true } })
-  its = { on: true, repository: 'globex/farm' }
-  home.setValue(GITHUB, { projects: ['p1'], apps: [{ ...GLOBEX, repositories: ['globex/farm'] }] } satisfies GitHubView as never)
+  await ui$.until(() => document.querySelectorAll('.project-setting').length === 2, 'both')
+  expect(flip(1).getAttribute('aria-label')).toBe('GitHub access on cloud VMs: globex/barn')
+  await look('github-project-several')
+  await press(flip(1))
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubAllow, params: { project: 'p1', repository: 'globex/barn', on: true } })
+  its = [{ on: true, repository: 'globex/farm' }]
+  home.setValue(GITHUB, { projects: [{ id: 'p1', repository: 'globex/farm' }], apps: [{ ...GLOBEX, repositories: ['globex/farm'] }] } satisfies GitHubView as never)
   await ui$.until(() => flip().getAttribute('aria-checked') === 'true', 'on')
+  expect(row().textContent).toContain('can push to globex/farm, any branch GitHub doesn’t protect')
   await look('github-project')
+})
+
+it('O4: a project’s settings on a VM made here say nothing of GitHub, nor ask the VM, whatever it says it runs', async () => {
+  const asked = vi.fn(() => ({ repositories: [] }))
+  const project = { id: 'p1', name: 'Hamster Farm', settings: {}, paths: ['/farm'], createdAt: 0, updatedAt: 0 }
+  const vm = fakeMachine({ id: 'link-3', label: 'beefy', extensions: ['cloud-machines'], entry: { owner: 'cloud-machines', kind: VM }, methods: { [METHODS.githubProject]: asked }, threads: [testThread({ id: '5', title: 'Any' })] })
+  const home = fakeMachine({ id: 'local', label: 'mac', extensions: ['cloud-machines'], values: { [GITHUB]: { projects: [], apps: [] } as never } })
+  ui$ = await mountUi({ extensions: [ui], machines: [home, vm] })
+  await ui$.render({ slot: 'project.settings', props: { project } as never, machine: 'link-3', thread: '5' } as never)
+  await ui$.settle()
+  expect(document.querySelector('.project-setting')).toBeNull()
+  expect(asked).not.toHaveBeenCalled()
+})
+
+it('A3: on another computer than the one that makes the VMs, it’s to be connected there; nothing opens here', async () => {
+  const project = { id: 'p1', name: 'Hamster Farm', settings: {}, paths: ['/farm'], createdAt: 0, updatedAt: 0 }
+  const its = { repositories: [{ on: false, repository: 'globex/farm', missing: 'GitHub isn’t connected for globex.', fix: { label: 'Connect globex', connect: { owner: 'globex', organization: true } } }] }
+  const values = { [VALUE]: OVERVIEW as never, jobs: {}, [GITHUB]: { projects: [], apps: [] } satisfies GitHubView as never }
+  const says = async () => {
+    await ui$!.render({ slot: 'project.settings', props: { project } as never, thread: testThread({ id: 't1' }) })
+    await ui$!.until(() => document.querySelector('.project-setting')?.textContent?.includes('isn’t connected for globex') === true, 'the row')
+    return { text: `${document.querySelector('.cm-github')!.textContent} ${document.querySelector('.project-setting')!.textContent}`, connect: [...document.querySelectorAll('button')].filter((b) => b.textContent?.startsWith('Connect')).length }
+  }
+  const at = window.location.href
+  const move = (url: string) => (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url)
+  try {
+    // A browser on another device; then one on the computer itself.
+    move('https://mac.tail1234.ts.net/')
+    await open(OVERVIEW, { values, methods: { [METHODS.options]: () => OPTIONS, [METHODS.githubProject]: () => its } })
+    const there = await says()
+    await look('github-elsewhere')
+    expect(there.connect).toBe(0)
+    expect(there.text.split('Connect in Superego on mac.').length).toBe(3)
+    await ui$!.unmount()
+    move('http://127.0.0.1:4400/')
+    await open(OVERVIEW, { values, methods: { [METHODS.options]: () => OPTIONS, [METHODS.githubProject]: () => its } })
+    const here = await says()
+    expect(here.connect).toBe(2)
+    expect(here.text).not.toContain('Connect in Superego')
+  } finally { move(at) }
 })

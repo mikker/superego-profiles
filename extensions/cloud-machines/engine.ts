@@ -20,14 +20,16 @@ import { archiveOf, gather, type Copied } from './copies.ts'
 import { modelsOf, withReport, type Reported } from './models.ts'
 import { makeRoom, pick, sameFamily, type Template } from './templates.ts'
 import {
-  KIND_ICON, LABEL, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
+  KIND_ICON, LABEL, RECORD_LABEL, PROVIDER_NAMES, STEP_WORDS, type Before, type GitHubAccessRow, type MachineView, type Overview, type Shown, type Step, type StepLog, type Work,
 } from './shared.ts'
 
 /** Where Superego is installed on a Box: apart from every project's checkout (one called Superego too). */
 export const SUPEREGO_DIR = '.superego-cloud/superego'
 
-export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'copies', 'github', 'daemon', 'resume', 'add', 'discard']
+export const STEPS: Step[] = ['box', 'claim', 'tools', 'superego', 'base-template', 'checkout', 'setup', 'project-template', 'copies', 'github', 'daemon', 'add', 'resume', 'discard']
 
+/** The step a record of 0.1's was at: its resume came before there was a step that adds it. */
+const stepBefore = (next?: number): Step | 'end' => { const step = STEPS_BEFORE[next ?? STEPS_BEFORE.length] ?? 'end'; return step === 'resume' ? 'add' : step }
 /** The step after one, or that there's none. */
 const after = (step: Step): Step | 'end' => STEPS[STEPS.indexOf(step) + 1] ?? 'end'
 /** As 0.1 had them: a record of its says where it was by a place among these (`next`). */
@@ -117,8 +119,8 @@ export type Rec = {
   /** Everything there was stopped for the last look (box/quiet.sh): starting it brings that back. */
   stilled?: boolean
   told?: string[]
-  /** The projects besides its own the user gave it GitHub access for, by id (a kept one's); and what git and gh there were set up with last, hashed. */
-  github?: string[]
+  /** The repositories besides its own the user gave it GitHub access to, each a project's (a kept one's); and what git and gh there were set up with last, hashed. */
+  github?: { project: string; repository: string }[]
   githubAs?: string
 }
 
@@ -173,6 +175,8 @@ export type Timing = {
   keepAwakeSeconds: number
   setupSeconds: number
   resumeWait: number
+  /** How long a new machine's link is waited for before its first .agents/resume, which runs without it then. */
+  linkMs: number
   /** Warned this long before the provider deletes a sleeping Box with unlanded work. */
   expiryWarnMs: number
   /** A kept one is started and stopped this long before it would be deleted, and tried again as often if that fails. */
@@ -192,7 +196,7 @@ export type Timing = {
 }
 export const TIMING: Timing = {
   tickMs: 30_000, graceMs: 10 * 60_000, pollMs: 1_000, quietSeconds: 90, keepAwakeEvery: 15,
-  keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, expiryWarnMs: 3 * 24 * 3600_000, refreshMs: 2 * 24 * 3600_000, refreshAgainMs: 3600_000,
+  keepAwakeSeconds: 12 * 3600, setupSeconds: 20 * 60, resumeWait: 10, linkMs: 60_000, expiryWarnMs: 3 * 24 * 3600_000, refreshMs: 2 * 24 * 3600_000, refreshAgainMs: 3600_000,
   landingMs: 2 * 3600_000, snapshotMs: 30 * 60_000, leftMs: 10 * 60_000, removeAgainMs: 10_000, removeTries: 24,
 }
 
@@ -226,6 +230,8 @@ export type Deps = {
     asked(vm: Asking, params: Json | undefined, signal: AbortSignal): Promise<Json>
     tells(vm: Asking): Promise<string[]>
     letGo(id: string): Promise<void>
+    grants(): { id: string; repository: string }[]
+    ownOf(vm: Asking): Promise<{ id: string; repository?: string } | undefined>
   }
   publish(overview: Omit<Overview, 'configured'>): void
   problem(message: string): void
@@ -674,7 +680,15 @@ export function createEngine(deps: Deps) {
         await exec(rec, scriptArgv('join.sh'), { log: 'create' })
       }
     },
-    async resume(rec) {
+    // Once it's linked to, so what it runs may ask this computer (GitHub access), and before any thread starts there.
+    async resume(rec, signal) {
+      const until = Date.now() + t.linkMs
+      while (stateOf(rec.id) !== 'connected') {
+        // Asleep by itself since: it's run as it wakes.
+        if (stateOf(rec.id) === 'asleep') return 'left to its next wake: it sleeps'
+        if (Date.now() > until) { await log(rec, 'create', 'not linked to yet: .agents/resume can’t ask this computer for anything'); break }
+        await sleep(t.pollMs, undefined, { signal })
+      }
       await resume(rec)
     },
     async add(rec) {
@@ -700,17 +714,17 @@ export function createEngine(deps: Deps) {
 
   /** A machine as GitHub access goes by it: its own project, and those a kept one was given it for. */
   async function askingOf(rec: Rec): Promise<Asking> {
-    const others = await Promise.all((rec.github ?? []).map((id) => deps.project(id)))
+    const others = await Promise.all((rec.github ?? []).map(async (g) => ({ ...g, name: (await deps.project(g.project))?.name })))
     return {
       id: rec.id, name: nameOf(rec),
-      projects: [...(rec.project ? [{ ...(rec.project.id ? { id: rec.project.id } : {}), name: rec.project.name, source: rec.project.source }] : []), ...others.flatMap((p) => p && p.id !== rec.project?.id ? [{ id: p.id, name: p.name }] : [])],
+      projects: [...(rec.project ? [{ ...(rec.project.id ? { id: rec.project.id } : {}), name: rec.project.name, source: rec.project.source }] : []), ...others.flatMap((g) => g.name === undefined ? [] : [{ id: g.project, name: g.name, repository: g.repository }])],
     }
   }
   /** What an agent there is told of it, in its standing instructions (~/.agents/AGENTS.md): whether to push is still the user's word. */
   function lineOf(repositories: string[]) {
     return repositories.length
-      ? `GitHub: \`git push\` and \`gh\` work on this VM for ${repositories.join(' and ')}, through the user's GitHub App (a pull request opened here is by its bot; changes to workflow files are refused). Push or open a pull request only when asked to.`
-      : 'GitHub: this VM has no access to push or open pull requests (the user can turn it on in the project’s settings, on their computer). The work here is brought to their computer when it’s done with.'
+      ? `GitHub: Superego gives \`git push\` and \`gh\` on this VM access to ${repositories.join(' and ')}, through the user’s GitHub App (a pull request opened with it is by its bot; changes to workflow files are refused), unless a sign-in of its own is set up here, which is used then. Push or open a pull request only when asked to.`
+      : 'GitHub: Superego’s GitHub access is off for this VM (the user can turn it on in the project’s settings, on their computer). The work here is brought to their computer when it’s done with. Push or open a pull request only when asked to.'
   }
 
   /** git and gh there set up to ask this computer, and its agents told whether they may: once, and again as what's said changes. Whether it's done. */
@@ -718,10 +732,12 @@ export function createEngine(deps: Deps) {
     const helper = githubHelper()
     const repositories = await deps.github.tells(await askingOf(rec))
     const lines = [lineOf(repositories), lineOf([])]
-    const as = createHash('sha256').update([rec.superego, scriptArgv('github.sh')[2], helper, ...lines].join('\0')).digest('hex').slice(0, 16)
-    if (rec.githubAs === as) return true
+    const args = [helper, ...lines, rec.project ? dirOf(rec) : '', ...repositories]
+    const as = createHash('sha256').update([rec.superego, scriptArgv('github.sh')[2], ...args].join('\0')).digest('hex').slice(0, 16)
+    // One given others' repositories may have a checkout of one made since: looked at each time.
+    if (rec.githubAs === as && !(rec.github?.length && repositories.length)) return true
     try {
-      const run = () => exec(rec, scriptArgv('github.sh', helper, ...lines), { log: 'create' }).then((ran) => ran.stdout.trim().split('\n'))
+      const run = () => exec(rec, scriptArgv('github.sh', ...args), { log: 'create' }).then((ran) => ran.stdout.trim().split('\n'))
       let said = await run()
       if (said.includes('no-gh')) {
         const c = await long(rec, 'gh', scriptArgv('install-gh.sh'), { timeoutSeconds: 10 * 60, kind: 'gh', signal })
@@ -1490,7 +1506,8 @@ export function createEngine(deps: Deps) {
     async asked(link: string, { name, params }: { name: string; params?: Json }, { signal }: { signal: AbortSignal }): Promise<Json> {
       if (name !== QUESTION) throw new RpcError('unknown', `Cloud machines doesn’t answer ${name}`)
       const rec = byLink(link)
-      if (!rec || rec.phase !== 'ready') throw new RpcError('off', 'This VM isn’t one that’s ready here.')
+      // One that's made, but for its first .agents/resume, may ask.
+      if (!rec || !(rec.phase === 'ready' || (rec.phase === 'creating' && rec.step === 'resume'))) throw new RpcError('off', 'This VM isn’t one that’s ready here.')
       return deps.github.asked(await askingOf(rec), params, signal)
     },
   } satisfies MachineOwner
@@ -1661,7 +1678,6 @@ export function createEngine(deps: Deps) {
       ...(rec.error ? { error: rec.error } : {}),
       warnings: [...Object.values(rec.warnings), ...(entryOf(rec)?.sleep?.problem ? [entryOf(rec)!.sleep!.problem!] : [])],
       provider: rec.provider, ...(isOwned(rec) ? { owned: true } : {}), ...(!isOwned(rec) && !rec.start && (isUnused(rec) || rec.vanished) ? { removable: true } : {}),
-      ...(rec.github?.length ? { github: rec.github } : {}),
       ...(entryOf(rec) ? (entryOf(rec)!.thread ? { thread: entryOf(rec)!.thread } : {}) : rec.start ? { thread: rec.start } : {}),
       cost: rec.cost.seconds / 3600 * rate(rec.size),
       ...(rec.setup ? { setup: { state: rec.setup.state, at: rec.setup.at, ...(rec.setup.code !== undefined ? { code: rec.setup.code } : {}), ...(rec.setup.state === 'failed' && rec.warnings.setup ? { said: rec.warnings.setup } : {}) } } : {}),
@@ -1801,7 +1817,12 @@ export function createEngine(deps: Deps) {
 
   /** Its setup run (or followed) on it as it is; one that couldn't be is said, and isn't running any more. */
   async function setupAgain(id: string) {
-    try { await runSetup(find(id)!, deps.signal, false) } catch (error) {
+    try {
+      await runSetup(find(id)!, deps.signal, false)
+      // It may have brought a sign-in or an ssh of its own, or taken one away.
+      await change(id, (r) => { delete r.githubAs })
+      await setUpGitHub(find(id)!, deps.signal)
+    } catch (error) {
       if (deps.signal.aborted) return
       console.error(`cloud-machines: setup: ${message(error)}`)
       await change(id, (r) => { r.setup = { state: 'failed', at: Date.now(), code: null }; r.warnings.setup = `Setup didn't run: ${message(error)}` })
@@ -1833,7 +1854,8 @@ export function createEngine(deps: Deps) {
     return {
       ...rec,
       id: rec.id, name: rec.name ?? rec.id, size: rec.size ?? 'small', purpose: rec.purpose ?? 'machine', provider: rec.provider ?? 'cubicle', phase: rec.phase ?? 'ready',
-      step: rec.step ?? STEPS_BEFORE[next ?? STEPS_BEFORE.length] ?? 'end',
+      // Its first resume came before it was added, once.
+      step: rec.step === 'resume' && !rec.link && rec.purpose !== 'template' ? 'add' : rec.step ?? stepBefore(next),
       steps: rec.steps ?? [], warnings: rec.warnings ?? {}, commands: rec.commands ?? {}, lanes: rec.lanes ?? {}, cost: rec.cost ?? { seconds: 0 },
       attempt: rec.attempt ?? 0, createdAt: rec.createdAt ?? 0, lastBusyAt: rec.lastBusyAt ?? 0, saveTemplate: rec.saveTemplate ?? false,
     }
@@ -1922,14 +1944,25 @@ export function createEngine(deps: Deps) {
     }
   }
 
-  /** Give a kept machine GitHub access for a project besides its own, or take it back: what's there says nothing of it, this does. */
-  async function githubOn(id: string, project: string, on: boolean) {
+  /** Give a kept machine GitHub access to a repository besides its own, a project's, or take it back: what's there says nothing of it, this does. */
+  async function githubOn(id: string, project: string, repository: string, on: boolean) {
     const rec = must(id)
     if (rec.phase !== 'ready' || (on && entryOf(rec)?.thread)) throw new RpcError('not_ready', `${nameOf(rec)} isn’t a machine you keep`)
     if (on && !await deps.project(project)) throw new RpcError('not_found', `No project ${project}`)
-    await change(id, (r) => { r.github = [...(r.github ?? []).filter((p) => p !== project), ...(on ? [project] : [])] })
+    await change(id, (r) => { r.github = [...(r.github ?? []).filter((g) => g.project !== project || g.repository !== repository), ...(on ? [{ project, repository }] : [])] })
     if (!on) await letGo(id)
     tellGitHub()
+  }
+
+  /** What's switched on, and whether a machine has it: for the user to give a kept one more. */
+  async function githubAccess(id: string): Promise<GitHubAccessRow[]> {
+    const rec = must(id)
+    const own = await deps.github.ownOf(await askingOf(rec))
+    return Promise.all(deps.github.grants().map(async ({ id: project, repository }) => ({
+      project, repository, name: (await deps.project(project))?.name ?? project,
+      own: own?.id === project && own.repository?.toLowerCase() === repository.toLowerCase(),
+      on: Boolean(rec.github?.some((g) => g.project === project && g.repository === repository)),
+    })))
   }
 
   /** A template deleted by the user: its snapshot, which is this extension's. */
@@ -1944,7 +1977,7 @@ export function createEngine(deps: Deps) {
   return {
     start, tick, create, retry, remove, rerunSetup, rebuild, applyIdle, work, overview, forgetTemplate,
     prepare, discard, lastEnvironment: (provider: string) => kept.environments?.[provider], knows: (start: string) => Boolean(find(idOf(start))), owner, removeLeft, models, update,
-    tellGitHub, githubOn,
+    tellGitHub, githubOn, githubAccess,
     sleep: (id: string) => sleepNow(id, 'user'),
     kept: () => kept,
     started: () => started,
