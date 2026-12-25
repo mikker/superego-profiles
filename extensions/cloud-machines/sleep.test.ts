@@ -42,7 +42,8 @@ it('keeps a Box awake while its agents work, never sleeps it while one works or 
   // A start and stop in between, nothing linked to it: what was read of its work still stands.
   await w.machines.core.refresh(link)
   expect(w.machine(id)!.workFresh).toBe(true)
-  // Woken by the core: started, .agents/resume run.
+  // Woken by the core: started, .agents/resume run. One waits on you: it isn't idle again before it's looked at, however slow this is.
+  w.machines.show(link, [testThread({ id: 't1', status: { state: 'blocked', msg: 'Which one?' } })])
   await w.machines.core.wake(link)
   await w.until(id, (m) => m.shown === 'awake', 'awake again')
   expect(box.state).toBe('running')
