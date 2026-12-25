@@ -1229,7 +1229,11 @@ export function createEngine(deps: Deps) {
       const there = await stands(rec, p).catch(() => undefined)
       if (there === undefined) return
       // Gone: the core finds out as it asks how it stands, and takes it off its list; then it's forgotten here too.
-      if (!there && !entryOf(rec)) return drop(rec.id)
+      if (!there && !entryOf(rec)) {
+        // Unless it's being made again meanwhile (Try again), which goes on with its record.
+        if (locks.has(rec.id)) return
+        return exclusive(rec.id, async () => { if (find(rec.id)?.phase === 'ready' && !entryOf(rec)) await drop(rec.id) })
+      }
       const words = there
         ? `${nameOf(rec)}'s Box no longer carries cloud-machines' label: left alone`
         : `${nameOf(rec)}'s Box is gone (deleted at ${p.name})`

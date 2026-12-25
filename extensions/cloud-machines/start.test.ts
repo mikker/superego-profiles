@@ -242,6 +242,29 @@ it('goes on after the daemon stopped midway as it’s asked for again, and makes
   expect([...w.fake.boxes.values()].map((b) => b.labels[RECORD_LABEL])).toEqual([box.labels[RECORD_LABEL]])
 }, 40_000)
 
+it('a look that finds a Box gone doesn’t forget a machine being made again meanwhile', async () => {
+  const w = await world()
+  await ready(w)
+  const start = await w.start('g1')
+  const before = await w.engine().prepare('cubicle', start, { size: 'small', environment: 'app' }, fakeJob(start.id).job)
+  const box = [...w.fake.boxes.values()][0]!
+  // The look's own asking after it, held until it's being made again.
+  let asked = 0
+  let answer!: () => void
+  const held = new Promise<void>((resolve) => { answer = resolve })
+  w.fake.boxes.delete(box.id)
+  await w.machines.core.look(before.machine)
+  w.fake.state.slow = async (method, path) => { if (method === 'GET' && path === `/v1/boxes/${box.id}` && asked++ === 0) await held }
+  await w.daemon.until(() => asked > 0, 'the look asking')
+  const release = w.fake.hold('setup.sh')
+  const again = w.engine().prepare('cubicle', start, { size: 'small', environment: 'app' }, fakeJob(start.id).job)
+  await w.daemon.until(() => w.fake.boxes.size === 1, 'another Box')
+  answer()
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  release()
+  expect((await again).machine).not.toBe(before.machine)
+}, 40_000)
+
 it('takes up a machine added just before the daemon stopped, rather than add it twice', async () => {
   const w = await world()
   await ready(w)

@@ -101,6 +101,8 @@ it('warns before a sleeping Box with unlanded work is deleted by the provider', 
   await git(join(box.home, 'dev', 'acme-app'), 'checkout', '-q', 'main')
   w.machines.show(m.link!, [idle('t1')])
   await w.until(id, (x) => x.shown === 'asleep', 'asleep', 10_000)
+  // Its pause says when it's deleted, too: after that, sooner.
+  await w.daemon.until(() => box.state === 'paused', 'paused')
   box.expiresAt = new Date(Date.now() + 2 * 24 * 3600_000).toISOString()
   const warned = await w.until(id, (x) => x.warnings.some((s) => s.includes('deleted in 2 days')), 'warned')
   expect(warned.warnings.join()).toContain('1 unlanded branch')

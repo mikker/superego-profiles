@@ -245,7 +245,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     superegoUrl: superegoRepo,
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
-    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
+    timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, removeTries: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
     ...(options.github ? { github: options.github } : {}),
     engine: (e) => { handle.engine = e },
     place: (spec) => { handle.place = spec },

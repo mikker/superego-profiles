@@ -149,7 +149,7 @@ export async function fakeCubicle(options: FakeOptions) {
   const gates = new Map<string, Promise<void>>()
   const sizes = options.sizes ?? ['small', 'default']
   /** `down`: nothing answers. `refuseReplay`: a create asked for again under its key is refused so. */
-  const state: { down: boolean; /** Which requests fail (500), by their path; or are never answered. */ broken?: (method: string, path: string) => 'fails' | 'hangs' | undefined; refuseReplay?: { status: number; code: string } } = { down: false }
+  const state: { down: boolean; /** Which requests fail (500), by their path; or are never answered. */ broken?: (method: string, path: string) => 'fails' | 'hangs' | undefined; /** Waited for before a request is answered. */ slow?: (method: string, path: string) => Promise<void>; refuseReplay?: { status: number; code: string } } = { down: false }
   let account = 'org-1'
   let maxSnapshots = options.maxSnapshots === undefined ? 3 : options.maxSnapshots
 
@@ -269,6 +269,7 @@ export async function fakeCubicle(options: FakeOptions) {
     const idem = req.headers['idempotency-key'] as string | undefined
     seen.push({ method: req.method ?? 'GET', path: `${url.pathname}${url.search}`, ...(auth ? { auth } : {}), ...(idem ? { key: idem } : {}), ...(body !== undefined ? { body } : {}) })
     if (state.down) return req.socket.destroy()
+    await state.slow?.(req.method ?? 'GET', url.pathname)
     const how = state.broken?.(req.method ?? 'GET', url.pathname)
     if (how === 'hangs') return
     if (how === 'fails') return fail(res, 500, 'internal', 'Broken here')
