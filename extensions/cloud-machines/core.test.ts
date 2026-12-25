@@ -12,7 +12,7 @@ import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine } from './engine.ts'
 import { fakeCubicle } from './fake-cubicle.ts'
 import { ACTIONS, KEY, LABEL } from './shared.ts'
-import { API_KEY, at, commit, git, repo } from './test-world.ts'
+import { API_KEY, at, commit, git, installGh, repo } from './test-world.ts'
 
 const cleanups: (() => unknown)[] = []
 afterEach(async () => {
@@ -36,7 +36,7 @@ it('a thread starts on a VM, sleeps, is woken by what’s written to it, and is 
         await git(there, 'config', 'receive.denyCurrentBranch', 'updateInstead')
         return 0
       },
-      'install-superego.sh': () => 0,
+      'install-superego.sh': () => 0, 'install-gh.sh': installGh,
       'activate.sh': async (box) => {
         const daemon = await testDaemon({ model: 'echo' })
         daemons.set(box.id, daemon)

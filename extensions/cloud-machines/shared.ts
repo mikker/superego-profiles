@@ -3,7 +3,7 @@
 import type { ExtensionAbout } from 'superego'
 
 export const about = {
-  name: 'cloud-machines', version: '0.2.0', api: '^5.96', title: 'Cloud machines', group: 'around',
+  name: 'cloud-machines', version: '0.3.0', api: '^5.97', title: 'Cloud machines', group: 'around',
   description: 'Cloud VMs as Superego machines, prepared for a project by its .agents/setup, asleep when nothing works there (Cubicle).',
 } satisfies ExtensionAbout
 
@@ -19,6 +19,8 @@ export const KEY = {
   copySkills: 'cloud-machines.copySkills',
   copyProfiles: 'cloud-machines.copyProfiles',
   copyLocal: 'cloud-machines.copyLocalInstructions',
+  /** The GitHub App's private key: kept by this extension, in Superego's secret store. */
+  githubKey: 'cloud-machines.github.app-key',
 } as const
 
 /**
@@ -32,14 +34,35 @@ export const OLD_PROJECT_SETTING = 'cloudMachines'
 export const ACTIONS = {
   create: 'cloud-machines.create', retry: 'cloud-machines.retry', remove: 'cloud-machines.delete',
   removeLeft: 'cloud-machines.deleteLeftBehind', sleep: 'cloud-machines.sleep', setup: 'cloud-machines.runSetup',
+  githubConnect: 'cloud-machines.connectGitHub', githubCancel: 'cloud-machines.cancelGitHub', githubDisconnect: 'cloud-machines.disconnectGitHub',
+  githubAllow: 'cloud-machines.allowGitHub', githubOn: 'cloud-machines.githubProjects',
   update: 'cloud-machines.updateSuperego', rebuild: 'cloud-machines.rebuild', forget: 'cloud-machines.deleteTemplate',
 } as const
-export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work' } as const
+export const METHODS = { options: 'cloud-machines.options', log: 'cloud-machines.log', work: 'cloud-machines.work', github: 'cloud-machines.checkGitHub', githubProject: 'cloud-machines.githubProject' } as const
 /** The settings section of what's copied to new machines, and what the window draws of it (`copies`). */
 export const COPIES = 'cloud-machines.copies'
 export type CopyRow = { key: string; title: string; detail: string; on: boolean; missing?: true }
 
 export const VALUE = 'cloud-machines.machines'
+
+/** The settings section of the user's GitHub App, and its live value (`GitHubView`). */
+export const GITHUB = 'cloud-machines.github'
+/**
+ * GitHub access as the window has it: the App, if there is one, with where it's put on repositories (`install`) and
+ * deleted (`settings`); the page to go on at while one is being made; the repositories it's on, as last asked (`all`: every
+ * one of these accounts'); the projects switched on.
+ */
+export type GitHubView = {
+  projects: string[]
+  app?: { name: string; owner: string; install: string; settings: string }
+  connecting?: { url: string; until: number }
+  repositories?: string[]
+  more?: true
+  all?: string[]
+  problem?: string
+}
+/** A project's access: on or off, its repository, and what stands in the way of it, with where that's done. */
+export type GitHubProject = { on: boolean; repository?: string; missing?: string; fix?: { label: string; url?: string; settings?: true } }
 export const PAGE = 'cloud-machines.page'
 
 /** The label every Box it makes carries, its value this daemon's machine id: what it lists, sleeps and deletes by. */
@@ -56,11 +79,11 @@ export type Before = { work: Work | null; fresh: boolean; failed?: string; worki
 /** How a machine reads in the list. */
 export type Shown = 'creating' | 'setting up' | 'awake' | 'asleep' | 'waking' | 'updating' | 'setup failed' | 'failed' | 'deleting' | 'unknown' | 'template'
 
-export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'copies' | 'daemon' | 'resume' | 'add' | 'discard'
+export type Step = 'box' | 'claim' | 'tools' | 'superego' | 'base-template' | 'checkout' | 'setup' | 'project-template' | 'copies' | 'github' | 'daemon' | 'resume' | 'add' | 'discard'
 export const STEP_WORDS: Record<Step, string> = {
   box: 'Creating the Box', claim: 'Claiming it', tools: 'Installing the basics', superego: 'Installing Superego',
   'base-template': 'Saving the base template', checkout: 'Copying the checkout', setup: 'Running .agents/setup',
-  'project-template': 'Saving the project template', copies: 'Copying your own files', daemon: 'Starting Superego', resume: 'Running .agents/resume',
+  'project-template': 'Saving the project template', copies: 'Copying your own files', github: 'Setting up git and gh', daemon: 'Starting Superego', resume: 'Running .agents/resume',
   add: 'Adding it', discard: 'Removing the builder',
 }
 
@@ -79,6 +102,8 @@ export type MachineView = {
   provider: string
   /** The core has the say over it: it wakes and deletes it. */
   owned?: true
+  /** The projects besides its own it was given GitHub access for, by id: a kept one's. */
+  github?: string[]
   /** The one thread it's for (a start's id until it's one). */
   thread?: string
   environment?: string

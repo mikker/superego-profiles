@@ -140,7 +140,7 @@ it('a start tried again after its VM was deleted gets another: no key of the fir
 }, 30_000)
 
 it('given up while Cubicle still stores the template saved from it: stopped, and asked again until it can be deleted', async () => {
-  const w = await world({ uploadMs: 900 })
+  const w = await world({ uploadMs: 4_000 })
   await ready(w)
   const release = w.fake.hold('setup.sh')
   const start = await w.start('p1')

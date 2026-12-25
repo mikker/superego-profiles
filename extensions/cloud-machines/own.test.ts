@@ -37,7 +37,9 @@ it('copies nothing until it’s turned on; then the files chosen, no link follow
     const first = await w.start('o1')
     await w.engine().prepare('cubicle', first, { size: 'small', environment: 'app', saveTemplate: true }, fakeJob(first.id).job)
     const box = [...w.fake.boxes.values()][0]!
-    expect(await has(join(box.home, '.agents'))).toBe(false)
+    // Nothing of the user's: the line on GitHub alone, which every VM's agents get.
+    expect((await sh('find', [join(box.home, '.agents'), '-type', 'f'])).stdout.trim()).toBe(join(box.home, '.agents', 'AGENTS.md'))
+    expect(await readFile(join(box.home, '.agents', 'AGENTS.md'), 'utf8')).toMatch(/^<!-- superego-cloud: github -->\nGitHub: this VM has no access .*\n<!-- \/superego-cloud: github -->\n$/)
 
     await w.daemon.dispatch('settings.set', { key: KEY.copyInstructions, value: true })
     await w.daemon.dispatch('settings.set', { key: KEY.copySkills, value: true })
@@ -48,7 +50,7 @@ it('copies nothing until it’s turned on; then the files chosen, no link follow
     const second = await w.start('o2')
     await w.engine().prepare('cubicle', second, { size: 'small', environment: 'app', saveTemplate: true }, fakeJob(second.id).job)
     const home = [...w.fake.boxes.values()][1]!.home
-    expect(await readFile(join(home, '.agents', 'AGENTS.md'), 'utf8')).toBe('be kind')
+    expect(await readFile(join(home, '.agents', 'AGENTS.md'), 'utf8')).toMatch(/^be kind\n\n<!-- superego-cloud: github -->/)
     expect((await sh('find', [join(home, '.agents'), '-type', 'f', '-o', '-type', 'l'])).stdout.trim().split('\n').map((f) => f.slice(home.length + 1)).sort()).toEqual(['.agents/AGENTS.md', '.agents/skills/commit/SKILL.md'])
     expect(await has(join(home, '.superego-cloud', 'copies.tgz'))).toBe(false)
     const rec = w.engine().kept().machines[1]!
@@ -59,7 +61,9 @@ it('copies nothing until it’s turned on; then the files chosen, no link follow
     await w.daemon.dispatch('settings.set', { key: KEY.copySkills, value: false })
     const third = await w.start('o3')
     await w.engine().prepare('cubicle', third, { size: 'small', environment: 'app' }, fakeJob(third.id).job)
-    expect(await has(join([...w.fake.boxes.values()][2]!.home, '.agents'))).toBe(false)
+    const its = join([...w.fake.boxes.values()][2]!.home, '.agents')
+    expect(await has(join(its, 'skills'))).toBe(false)
+    expect(await readFile(join(its, 'AGENTS.md'), 'utf8')).not.toContain('be kind')
   } finally { for (const x of ['AGENTS.md', 'AGENTS.local.md', 'skills']) await rm(join(agents, x), { recursive: true, force: true }) }
 }, 60_000)
 

@@ -1,30 +1,10 @@
 #!/usr/bin/env bash
 # What a cloud machine has before Superego, idempotent: the basics a project's .agents/setup may assume, as Amp's base
-# machine has them (git, node, npm, pnpm, yarn, bun, python, uv, ripgrep, jq, unzip, lsof, build tools), mise for the
+# machine has them (git, gh, node, npm, pnpm, yarn, bun, python, uv, ripgrep, jq, unzip, lsof, build tools), mise for the
 # rest, and an empty checkout to push Superego into (~/.superego-cloud/superego). No Docker, Chromium or Nix: a project's setup installs those.
+# apt.sh is put before this as it's sent.
 set -euo pipefail
 exec 2>&1
-step() { echo "==> $*"; }
-export DEBIAN_FRONTEND=noninteractive
-
-# apt-get, once no other holds one of its locks: apt's own waiting covers dpkg's lock alone, not those of its lists and
-# downloads, which it fails on at once. Asked again while one is held, for 5 minutes; anything else (a mirror that
-# dropped a download), three times in all.
-apt() {
-  local said tries=0 since=$SECONDS limit=${CLOUD_MACHINES_APT_WAIT:-300}
-  said=$(mktemp)
-  while :; do
-    if sudo apt-get -qq -o DPkg::Lock::Timeout=180 -o Acquire::Retries=3 "$@" 2>&1 | tee "$said"; then rm -f "$said"; return 0; fi
-    if grep -qE 'Could not get lock|Unable to (lock|acquire)' "$said"; then
-      if ((SECONDS - since >= limit)); then step "Gave up: another apt held its lock for $limit seconds"; break; fi
-      step "Another apt is at work here: waiting for it"
-    elif ((++tries >= 3)); then break
-    fi
-    sleep 5
-  done
-  rm -f "$said"
-  return 1
-}
 
 packages=(build-essential pkg-config ca-certificates curl wget git openssh-client unzip zip zstd xz-utils jq ripgrep lsof
   # The user manager's bus: setup's transient unit (systemd-run --user) needs it, and Debian's cloud image has none.
@@ -44,6 +24,9 @@ if ((${#missing[@]})); then
   apt update
   apt install -y --no-install-recommends "${missing[@]}"
 fi
+
+# A template with it saves every machine the download; without, it's tried again as each is made (install-gh.sh).
+install_gh || step "gh isn't installed"
 
 step "mise"
 [[ -x $HOME/.local/bin/mise ]] || curl -fsSL https://mise.run | sh

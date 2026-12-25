@@ -12,6 +12,7 @@ import { testDaemon, testThread, type TestDaemon } from 'superego/testing'
 import { RpcError, type JobHandle, type JobQuestion, type MachineEntry, type MachineKind, type MachineOwner, type PlaceSpec, type PlaceStart, type ThreadInfo } from 'superego'
 import { cloudMachinesExtension } from './daemon.ts'
 import type { Engine, Host } from './engine.ts'
+import type { GitHubDeps } from './github.ts'
 import { fakeCubicle, type FakeCubicle } from './fake-cubicle.ts'
 import { ACTIONS, KEY, LABEL, VALUE, type MachineView, type Overview } from './shared.ts'
 
@@ -189,11 +190,21 @@ export function fakeJob(id: string, answers: Record<string, string | ((question:
   return { job, said, cancel: () => controller.abort(new Error('given up')) }
 }
 
+export const realGh = () => sh('sh', ['-c', 'command -v gh']).then(({ stdout }) => realpath(stdout.trim()), () => undefined)
+/** A gh there, as its package would put one: this computer's own, if it has one, else one that says it's gh. */
+export const installGh: FakeCubicle['scripts'][string] = async (box) => {
+  const bin = join(box.home, '.local', 'share', 'mise', 'shims')
+  await mkdir(bin, { recursive: true })
+  const real = await realGh()
+  await writeFile(join(bin, 'gh'), real ? `#!/bin/sh\nexec '${real}' "$@"\n` : '#!/bin/sh\necho "gh stands in"\n', { mode: 0o755 })
+  return 0
+}
+
 export type World = Awaited<ReturnType<typeof world>>
 const worlds: { close(): Promise<void> }[] = []
 afterEach(async () => { for (const w of worlds.splice(0)) await w.close() })
 
-export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number;  snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean; environments?: Record<string, Record<string, string>>; uploadMs?: number } = {}) {
+export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnapshots?: number | null; idleMs?: number; graceMs?: number; landingMs?: number;  snapshotMs?: number; knownHosts?: string; createMs?: number; snapshotWaitMs?: number; release?: boolean; environments?: Record<string, Record<string, string>>; uploadMs?: number; github?: Pick<GitHubDeps, 'hosts' | 'timing'> } = {}) {
   const fake = await fakeCubicle({
     key: API_KEY, environments: options.environments ?? { app: { RAILS_MASTER_KEY: MASTER_KEY } }, createMs: options.createMs ?? 40, snapshotMs: options.snapshotMs ?? 40, waitMs: 10, ...(options.uploadMs ? { uploadMs: options.uploadMs } : {}),
     ...(options.maxSnapshots !== undefined ? { maxSnapshots: options.maxSnapshots } : {}),
@@ -217,6 +228,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
         await writeFile(join(box.home, 'joined.json'), JSON.stringify({ project, path }))
         return 0
       },
+      'install-gh.sh': installGh,
       'activate.sh': async (box) => { await writeFile(join(box.home, 'daemon.installed'), 'yes'); return 0 },
       // What only a Debian machine has to stop: here, whatever a test says it does.
       'quiet.sh': async (box) => { await writeFile(join(box.home, 'stilled'), 'yes'); return 0 },
@@ -234,6 +246,7 @@ export async function world(options: { scripts?: FakeCubicle['scripts']; maxSnap
     cubicle: { base: fake.base, pollMs: 10, busyMs: 50, homeOf: fake.homeOf },
     host: machines.host, knownHosts,
     timing: { tickMs: 60, pollMs: 20, leftMs: 100, refreshAgainMs: 300, removeAgainMs: 100, graceMs: options.graceMs ?? 60_000, landingMs: options.landingMs ?? 60_000, snapshotMs: options.snapshotWaitMs ?? 5_000, quietSeconds: 1, keepAwakeEvery: 1, resumeWait: 2, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : { idleMs: 60_000 }) },
+    ...(options.github ? { github: options.github } : {}),
     engine: (e) => { handle.engine = e },
     place: (spec) => { handle.place = spec },
     reading: () => handle.readFails?.(),

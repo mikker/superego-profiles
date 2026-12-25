@@ -14,7 +14,7 @@ this extension makes them and answers for them: how one stands, start it, stop i
   secret store under the provider's name), how long nothing works before a machine sleeps (5 minutes), and which Superego
   they get: the newest release, or with **Superego from source** on, the `main` of your checkout. Either is pushed from
   this computer over ssh, so nothing there needs GitHub; the release is fetched here with your own git sign-in (`gh auth
-  setup-git`). It needs a Superego with `start-once` (a VM's too).
+  setup-git`). It needs a Superego with extension API 5.97.
 - Your ed25519 key registered with Cubicle (`cubicle keys add`): Superego reaches a VM at `<box-id>@ssh.cubicle.sh`. It
   connects in the background, so a key behind an agent that locks (1Password) fails while it's locked: give
   `ssh.cubicle.sh` a key file of its own in `~/.ssh/config`, above any `Host *` (`IdentityFile`, `IdentityAgent none`).
@@ -27,6 +27,48 @@ this extension makes them and answers for them: how one stands, start it, stop i
 - **Copied to new cloud VMs** (Settings): your global instructions, skills, profiles and this computer's instructions, each off
   until you turn it on. Plain files only: links aren't followed, and what looks like a credential by its name or its
   contents stays here (the machine's log says which). They're copied after every template is saved, so none has them.
+
+## GitHub access
+
+Agents on a VM can push branches and open pull requests, through a GitHub App of your own. Off until you turn it on, for
+each project; which is yours alone to do.
+
+1. **Connect GitHub** (Settings → Cloud machines, or the page). Your browser goes to GitHub, which asks you to confirm a private App
+   in your account: contents and pull requests to write; metadata, checks, actions and commit statuses to read. Not
+   workflows, not administration, no webhook. Its private key comes back to this computer, by a loopback address that's
+   there only for that (15 minutes at most) and takes only the answer it sent off for, and goes in Superego's secret store.
+2. **Choose repositories** on GitHub.
+3. **GitHub access on cloud VMs** in the project's settings. It says what's missing, if anything: an `origin` on github.com,
+   the App on it. A kept VM has it for the project it was made for; for others you put on it, turn each on there too
+   (its ··· on the page, GitHub access…): what a VM says is on it isn't taken for it.
+
+On the VM, `git push` and `gh` then work from the thread's checkout: git has a credential helper for `https://github.com`
+(ssh addresses there go over HTTPS), and `gh` is run by a small wrapper. Each asks this computer for a token as it runs, over the link
+Superego has to the VM; the agents are told in their standing instructions (`~/.agents/AGENTS.md`) whether they may, and to only
+when asked.
+
+- **What a token is good for**: that project's repository alone, for an hour at most. Which that is, is worked out here, from
+  what this computer knows of the VM and the `origin` of the project's checkout here; what the VM says only picks among
+  those. The switch and the App's being installed are checked each time.
+- **When it's over**: a token is revoked as the VM sleeps, is deleted or let go of, as a project's switch goes off (every VM's then, those still
+  allowed ask anew), as GitHub is disconnected, and as Superego here stops. One that can't be revoked then is tried again. If
+  this computer dies with one out, it ends by itself within the hour.
+- **Where it is**: in memory here, and in the git or gh it was made for. Not on a disk, in a log, a template or a transcript.
+  But an agent there may ask for one as git does, and could show it: `gh auth token` is refused, asking for it by hand isn't.
+- **What it can do that you may not expect**: push to *any* branch GitHub doesn't protect, `main` too, force-pushes and
+  deletions included, and merge a pull request. Protect `main` on GitHub to have that refused. It can't push a commit that changes a workflow file.
+- **Whose name**: commits are yours, by name and email; pull requests and comments are the App's bot's (`<App>[bot]`).
+- **Whose repositories**: a private App goes only on its owner's own. An organization's need an App made in that
+  organization, which isn't done from here yet.
+- **This computer asleep, offline or restarting**: git and gh there fail at once, saying so, and never ask for a password.
+  Nothing is kept for them there. Archiving is as ever: branches come home, pushed or not.
+- **What a project brings wins**: a credential helper, an ssh key or `~/.netrc` its setup leaves, a `GH_TOKEN` or `GITHUB_TOKEN` in the
+  environment (for gh), a gh that's signed in. With another credential helper for github.com, git gets nothing from here:
+  it would hand that helper the token to keep.
+- `.agents/setup` runs before the VM is linked to, so it has no access; `.agents/resume` does.
+
+**Disconnect…** revokes what's out, forgets the key and turns every project off; the App itself is yours to delete on GitHub,
+where it leads you.
 
 ## A thread's own VM
 
@@ -93,9 +135,9 @@ As [Amp's orbs](https://ampcode.com/docs/orbs/customizing) run them, so the same
 `.agents/setup` scripts are written for Amp's base machine. Each Box starts with: build-essential and pkg-config
 (native gems and modules), git, curl, wget, openssh-client, unzip, zip, zstd, xz, jq, ripgrep, lsof (archiving a
 lane's worktree needs it), tmux, procps, sqlite3, fzf, vim, ffmpeg, ImageMagick, python3 with pip and venv; the
-libraries mise needs to build Ruby (libssl, libyaml, libffi, zlib, readline, gmp); mise; Node (LTS), npm (global
+libraries mise needs to build Ruby (libssl, libyaml, libffi, zlib, readline, gmp); GitHub's own gh; mise; Node (LTS), npm (global
 packages go to `~/.local`, on PATH), pnpm, Yarn, Bun and uv through mise; and Superego in `~/.superego-cloud/superego`
-(apart from projects, in `~/dev`), not started. Not there: Docker, Chromium, Nix, gh: a project's setup installs
+(apart from projects, in `~/dev`), not started. Not there: Docker, Chromium, Nix: a project's setup installs
 what it needs. A database a setup starts survives it only if systemd owns it (`sudo systemctl enable --now
 postgresql`, or `pg_ctlcluster`, which Debian hands to systemd); `.agents/resume` starts it again after a wake.
 
@@ -135,7 +177,8 @@ ran a Superego daemon, so it holds no machine's identity):
 ## Tests
 
 Against a stand-in for Cubicle's API (`fake-cubicle.ts`: Boxes are folders here, whose commands run for real, but for
-installing packages and Superego; it loses answers, lands creates late and refuses as Cubicle does) and either a
+installing packages and Superego; it loses answers, lands creates late and refuses as Cubicle does), one for GitHub
+(`fake-github.ts`: the App's making, its installation and tokens, git over HTTPS, as much of the API as `gh` uses) and either a
 stand-in for Superego's half (`test-world.ts`) or the real one (`core.test.ts`, a daemon at each end):
 
 ```sh
@@ -145,6 +188,9 @@ superego extension test "$PWD" --timeout 200
 
 Against an API newer than the installed Superego, with its checkout: from the checkout's folder, `SUPEREGO_HOME=/tmp/x node
 app/bin/superego.ts extension test <this folder>`.
+
+`github-vm.test.ts` runs a real git and, where there is one, a real gh against it; with `CM_SUPEREGO=<a checkout>` (and `CM_NODE`,
+its node), the VM's side asks with that checkout's own `superego ask-home`.
 
 The VM's scripts are Debian's (setsid, `tail --pid`, GNU timeout, bash 4, systemd): their own tests (`scripts.test.ts`) run
 on Linux and are skipped elsewhere, where the stand-in Boxes run portable ones (`fake-runners.ts`); `CM_AS_MAC=1` tries

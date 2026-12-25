@@ -12,10 +12,11 @@ import { bool, defineAction, defineDaemonExtension, obj, opt, RpcError, str, typ
 import { cubicle, SIZES, type CubicleOptions } from './cubicle.ts'
 import { describe as skillsIn, type Copied } from './copies.ts'
 import { createEngine, EMPTY, TIMING, type Engine, type Host, type Kept, type Timing } from './engine.ts'
+import { createGitHubAccess, NO_GITHUB, type GitHubDeps, type KeptGitHub } from './github.ts'
 import { git as realGit, headOf, pinHostKey, releaseHere, superegoFromCheckout, superegoRelease, type Git, type SuperegoSource } from './local.ts'
 import type { Reported } from './models.ts'
 import type { Provider } from './provider.ts'
-import { about, ACTIONS, COPIES, KEY, KIND_ICON, METHODS, OLD_PROJECT_SETTING, PROJECT, PROVIDER_NAMES, VALUE, type CopyRow, type Options, type Overview } from './shared.ts'
+import { about, ACTIONS, COPIES, GITHUB, KEY, KIND_ICON, METHODS, OLD_PROJECT_SETTING, PROJECT, PROVIDER_NAMES, VALUE, type CopyRow, type GitHubProject, type Options, type Overview } from './shared.ts'
 
 export const NO_KEY = 'Add your Cubicle API key in Settings → Cloud machines (an org key with write scope, from cubicle.sh).'
 
@@ -42,6 +43,8 @@ export type CloudOptions = {
   place?: (spec: PlaceSpec) => void
   /** Called as its state is read (a test's way to have that fail). */
   reading?: () => void
+  /** Where GitHub is, and how often it's asked (a test's own). */
+  github?: Pick<GitHubDeps, 'hosts' | 'timing'>
   /** Told the engine once it's made (a test's handle on it). */
   engine?: (engine: Engine) => void
 }
@@ -105,6 +108,28 @@ function setup(superego: DaemonApi, options: CloudOptions) {
       ...(on(KEY.copyProfiles) ? (await profilesHere()).map((p) => ({ id: 'profiles' as const, from: p.dir, to: `.superego/profiles/${p.name}` })) : []),
     ]
   }
+  // The user's GitHub App, and which projects' VMs may use it. Its key is this extension's to keep, in the secret store.
+  const githubFile = superego.jsonFile<Json>('github.json', {
+    empty: NO_GITHUB as unknown as Json,
+    check: (data) => Array.isArray((data as unknown as KeptGitHub)?.projects) ? undefined : 'it has no list of projects',
+    trouble: (words) => { if (words) superego.problem(`cloud-machines: its GitHub file: ${words}`) },
+  })
+  const githubValue = superego.value<Json>(GITHUB, { projects: [] })
+  superego.settings.register({
+    id: GITHUB, title: 'GitHub access for cloud VMs', ui: GITHUB, order: 72, value: GITHUB,
+    settings: [{ key: KEY.githubKey, title: 'GitHub App key', type: { type: 'secret' as const }, hidden: () => true }],
+  })
+  const github = createGitHubAccess({
+    ...options.github,
+    file: { read: async () => await githubFile.read() as unknown as KeptGitHub, save: (kept) => githubFile.save(kept as unknown as Json) },
+    key: { get: () => superego.secrets.get(KEY.githubKey), set: (key) => superego.secrets.set(KEY.githubKey, key) },
+    project: async (id) => { try { return await superego.projects.get(id) } catch { return undefined } },
+    projectOf: async (dir) => (await superego.projects.of(dir))?.id,
+    origin: (dir) => g.run(dir, ['remote', 'get-url', 'origin']),
+    publish: (view) => githubValue.set(view as unknown as Json),
+    changed: () => engine.tellGitHub(),
+  })
+
   const reports = superego.jsonFile<Json>('models.json', {
     empty: [], check: (data) => Array.isArray(data) ? undefined : 'it isn’t a list',
     trouble: (words) => { if (words) superego.problem(`cloud-machines: its models file: ${words}`) },
@@ -221,6 +246,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     models: { read: async () => await reports.read() as unknown as Reported[], save: (all) => reports.save(all as unknown as Json) },
     project: async (id) => { try { return superego.projects.get(id) } catch { return undefined } },
     owned: () => offerPlaces(),
+    github,
     publish: (overview) => { last = overview; show() },
     problem: (words) => superego.problem(`cloud-machines: ${words}`),
     timing: { ...TIMING, ...options.timing },
@@ -228,6 +254,7 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   })
   options.engine?.(engine)
   void engine.start().catch((error) => superego.problem(`cloud-machines: couldn't start: ${message(error)}`))
+  github.begin()
   void refreshConfigured()
   superego.secrets.onChange(KEY.cubicle, () => { void refreshConfigured() })
   let idleMinutes = superego.settings.get<number>(KEY.idleMinutes)
@@ -327,9 +354,11 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     return { text: text.length > 400_000 ? text.slice(-400_000) : text }
   }, { params: obj({ id: str(), kind: str() }) })
 
+  superego.method(METHODS.github, async () => { await github.check(); return null })
+  superego.method(METHODS.githubProject, async ({ id }) => await github.project(id) satisfies GitHubProject as unknown as Json, { params: obj({ id: str() }) })
   superego.method(METHODS.work, async ({ id }) => engine.work(id) as unknown as Json, { params: obj({ id: str() }) })
 
-  // Each spends money, runs code there, or deletes: the user's to do, never an agent's or an extension's.
+  // Each spends money, runs code there, deletes, or gives access: the user's to do, never an agent's or an extension's.
   const act = (id: string, title: string, params: ReturnType<typeof obj>, run: (p: any) => Promise<unknown>) =>
     superego.action(defineAction({ id, title, params, consent: true, expose: ['ui', 'cli'], run: async (p) => (await run(p) ?? null) as Json }))
 
@@ -346,6 +375,11 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   act(ACTIONS.remove, 'Delete a cloud machine', obj({ id: str() }), ({ id }) => engine.remove(id))
   act(ACTIONS.removeLeft, 'Delete a Box left behind', obj({ box: str() }), ({ box }) => engine.removeLeft(box))
   act(ACTIONS.sleep, 'Put a cloud machine to sleep', obj({ id: str() }), ({ id }) => engine.sleep(id))
+  act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({}), () => github.connect())
+  act(ACTIONS.githubCancel, 'Give up connecting GitHub', obj({}), async () => github.cancel())
+  act(ACTIONS.githubDisconnect, 'Disconnect GitHub from cloud VMs', obj({}), () => github.disconnect())
+  act(ACTIONS.githubAllow, 'Give a project’s cloud VMs access to GitHub, or take it back', obj({ project: str(), on: bool() }), ({ project, on }) => github.allow(project, on))
+  act(ACTIONS.githubOn, 'Give a cloud machine access to GitHub for another project, or take it back', obj({ id: str(), project: str(), on: bool() }), ({ id, project, on }) => engine.githubOn(id, project, on))
   act(ACTIONS.setup, 'Run .agents/setup again', obj({ id: str() }), ({ id }) => engine.rerunSetup(id))
   act(ACTIONS.update, 'Update Superego on a cloud machine', obj({ id: str() }), ({ id }) => engine.update(id))
   act(ACTIONS.forget, 'Delete a cloud template', obj({ snapshot: str() }), ({ snapshot }) => engine.forgetTemplate(snapshot))
@@ -353,4 +387,6 @@ function setup(superego: DaemonApi, options: CloudOptions) {
     const { environment, saveTemplate } = await chosen(project)
     return engine.rebuild(project, { environment: environment || null, saveTemplate })
   })
+  // The tokens there are, revoked: nothing knows them once this is gone.
+  return () => github.close()
 }

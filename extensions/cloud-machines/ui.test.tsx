@@ -4,11 +4,11 @@
 // there as HTML too, to look at in a browser.
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { fakeMachine, mountUi, testThread, type TestWindow } from 'superego/testing'
 import { defineUiExtension } from 'superego/ui'
-import ui, { Copies } from './ui.tsx'
-import { about, ACTIONS, COPIES, KEY, METHODS, VALUE, type MachineView, type Overview } from './shared.ts'
+import ui, { Copies, ProjectGitHub } from './ui.tsx'
+import { about, ACTIONS, COPIES, GITHUB, KEY, METHODS, VALUE, type GitHubProject, type GitHubView, type MachineView, type Overview } from './shared.ts'
 
 const HOUR = 3600_000
 const DAY = 24 * HOUR
@@ -216,4 +216,83 @@ it('Settings: a switch for each thing copied, off, with what’s there; nothing 
   await press(switches[0]!)
   expect(ran(home)).toContainEqual({ id: 'settings.set', params: { key: KEY.copyInstructions, value: true } })
   expect(document.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true')
+})
+
+const APP = { name: 'superego-vms-1a2b3c', owner: 'acme', install: 'https://github.com/apps/superego-vms-1a2b3c/installations/new', settings: 'https://github.com/settings/apps/superego-vms-1a2b3c/advanced' }
+
+it('connects the user’s GitHub App from the page, says where it’s installed, and lets it go once asked', async () => {
+  const { home } = await open(OVERVIEW, {
+    values: { [VALUE]: OVERVIEW as never, jobs: {}, [GITHUB]: { projects: [] } satisfies GitHubView as never },
+    methods: {
+      [METHODS.options]: () => OPTIONS, [METHODS.github]: () => null,
+      ...Object.fromEntries(Object.values(ACTIONS).map((id) => [id, () => id === ACTIONS.githubConnect ? { url: 'http://127.0.0.1:5000/page' } : null])),
+    },
+  })
+  const opened = vi.fn()
+  window.open = opened
+  const said = () => document.querySelector('.cm-github')!.textContent
+  expect(said()).toContain('Not connected')
+  await look('github-connect')
+  await press(button('Connect GitHub'))
+  expect(opened).toHaveBeenCalledWith('http://127.0.0.1:5000/page', '_blank', 'noopener,noreferrer')
+  home.setValue(GITHUB, { projects: [], connecting: { url: 'http://127.0.0.1:5000/page', until: 0 } } satisfies GitHubView as never)
+  await ui$!.until(() => said()!.includes('Confirm the App in the browser on this computer'), 'confirming')
+  await look('github-confirm')
+  await press(button('Cancel'))
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubCancel, params: {} })
+  home.setValue(GITHUB, { projects: [], app: APP, repositories: [] } satisfies GitHubView as never)
+  await ui$!.until(() => said()!.includes('On no repositories yet'), 'connected')
+  await press(button('Choose repositories'))
+  expect(opened).toHaveBeenLastCalledWith(APP.install, '_blank', 'noopener,noreferrer')
+  home.setValue(GITHUB, { projects: ['p1', 'p2'], app: APP, repositories: ['acme/farm', 'acme/barn'], all: [] } satisfies GitHubView as never)
+  await ui$!.until(() => said()!.includes('On acme/farm, acme/barn'), 'installed')
+  await look('github-connected')
+  // Which of a kept one's projects have it; a thread's own has none to give.
+  await press(button('More for beefy'))
+  await pick('GitHub access…')
+  const switches = () => [...document.querySelectorAll('[role="dialog"] [role="switch"]')]
+  await ui$!.until(() => switches().length === 2, 'its projects')
+  // Its own by that project's switch alone.
+  expect(switches().map((x) => [x.getAttribute('aria-label'), x.getAttribute('aria-checked')])).toEqual([['Hamster Farm', 'true'], ['Superego', 'false']])
+  await look('github-kept')
+  await press(switches()[1]!)
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubOn, params: { id: 'cm-3', project: 'p2', on: true } })
+  await press([...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === 'Close')!)
+
+  await press(button('Disconnect…'))
+  expect(body()).toContain('GitHub access goes off for 2 projects. The App’s key is removed from this computer.')
+  expect(ran(home).some((p) => p.id === ACTIONS.githubDisconnect)).toBe(false)
+  await press([...document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button')].find((b) => b.textContent === 'Disconnect')!)
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubDisconnect, params: {} })
+  home.setValue(GITHUB, { projects: [] } satisfies GitHubView as never)
+  await ui$!.until(() => Boolean(document.querySelector('.cm-github__note a')), 'where it’s deleted')
+  expect(document.querySelector('.cm-github__note a')!.getAttribute('href')).toBe(APP.settings)
+})
+
+it('a project’s settings have its switch, off; or say what’s missing, with where that’s done', async () => {
+  let its: GitHubProject = { on: false, repository: 'acme/farm', missing: 'The App isn’t on acme/farm.', fix: { label: 'Add it on GitHub', url: APP.install } }
+  const project = { id: 'p1', name: 'Hamster Farm', settings: {}, paths: ['/farm'], createdAt: 0, updatedAt: 0 }
+  const home = fakeMachine({
+    id: 'local', label: 'mac', extensions: ['cloud-machines'], values: { [GITHUB]: { projects: [], app: APP, repositories: [] } satisfies GitHubView as never },
+    methods: { [METHODS.githubProject]: () => its, [ACTIONS.githubAllow]: () => null },
+  })
+  ui$ = await mountUi({ extensions: [ui], machines: [home] })
+  await ui$.render({ slot: 'project.settings', props: { project } as never, thread: testThread({ id: 't1' }) })
+  const row = () => document.querySelector('.project-setting')!
+  const flip = () => row().querySelector<HTMLButtonElement>('[role="switch"]')!
+  await ui$.until(() => row().textContent!.includes('The App isn’t on acme/farm.'), 'what’s missing')
+  expect(row().querySelector('a')!.getAttribute('href')).toBe(APP.install)
+  expect(flip().hasAttribute('data-disabled') || flip().disabled).toBe(true)
+  await look('github-project-missing')
+  its = { on: false, repository: 'acme/farm' }
+  home.setValue(GITHUB, { projects: [], app: APP, repositories: ['acme/farm'] } satisfies GitHubView as never)
+  await ui$.until(() => row().textContent!.includes('can push to acme/farm'), 'ready')
+  expect(flip().getAttribute('aria-checked')).toBe('false')
+  await press(flip())
+  expect(ran(home)).toContainEqual({ id: ACTIONS.githubAllow, params: { project: 'p1', on: true } })
+  its = { on: true, repository: 'acme/farm' }
+  home.setValue(GITHUB, { projects: ['p1'], app: APP, repositories: ['acme/farm'] } satisfies GitHubView as never)
+  await ui$.until(() => flip().getAttribute('aria-checked') === 'true', 'on')
+  await look('github-project')
+  expect(ProjectGitHub).toBeTypeOf('function')
 })
