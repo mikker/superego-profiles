@@ -1,5 +1,5 @@
 // A stand-in for GitHub, as far as cloud VMs use it: a GitHub App made from a manifest (`confirm` is the user in their
-// browser), where it's installed, installation tokens with their repositories and permissions, revoking them; the few
+// browser), in their own account or an organization that lets them, where it's installed, installation tokens with their repositories and permissions, revoking them; the few
 // calls gh makes; and git over HTTPS, a push taken only with a token that may write that repository. Every request it got
 // is kept, without what signed it in.
 //
@@ -17,31 +17,38 @@ import { promisify } from 'node:util'
 
 const sh = promisify(execFile)
 
-type FakeApp = { id: number; slug: string; clientId: string; name: string; owner: string; key: string; manifest: any; deleted?: boolean }
-export type FakeToken = { token: string; repositories: string[]; permissions: Record<string, string>; expiresAt: number; revoked?: boolean }
+type FakeApp = { id: number; slug: string; clientId: string; name: string; owner: string; type: 'User' | 'Organization'; key: string; manifest: any; deleted?: boolean }
+export type FakeToken = { token: string; app: number; repositories: string[]; permissions: Record<string, string>; expiresAt: number; revoked?: boolean }
 export type FakePull = { number: number; repository: string; title: string; body: string; head: string; base: string; by: string; comments: string[] }
 
 export type FakeGitHub = Awaited<ReturnType<typeof fakeGitHub>>
 
-export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', 'acme/other', 'acme/secret'] }: { login?: string; repositories?: string[] } = {}) {
+export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', 'acme/other', 'acme/secret', 'globex/app', 'globex/other'], accounts = { globex: 'owner', initech: 'member', mallory: 'person' } }: {
+  /** Who's signed in in the browser. */
+  login?: string
+  repositories?: string[]
+  /** The other accounts there are: an organization the user owns, or is only a member of; someone else. */
+  accounts?: Record<string, 'owner' | 'member' | 'person'>
+} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'fake-github-')))
   const apps: FakeApp[] = []
   const codes = new Map<string, FakeApp>()
   const tokens = new Map<string, FakeToken>()
   const pulls: FakePull[] = []
   const seen: { method: string; path: string; body?: unknown }[] = []
-  /** The App's one installation: on which repositories (`all`: every one of its owner's). */
-  let installation: { id: number; repositories: string[]; all?: boolean; suspended?: boolean } | undefined
+  /** Each account's one installation, of the App it owns: on which repositories (`all`: every one of its owner's). */
+  const installations = new Map<string, { id: number; repositories: string[]; all?: boolean; suspended?: boolean }>()
+  const ownerOf = (repository: string) => repository.split('/')[0]!.toLowerCase()
   /** `down`: nothing answers. `life`: how long a token is good for, in ms. `hold`: a token is made once it resolves. */
-  const state: { down: boolean; life: number; hold?: Promise<void>; revokeFails?: boolean; widen?: boolean } = { down: false, life: 3600_000 }
+  const state: { down: boolean; life: number; hold?: Promise<void>; revokeFails?: boolean; widen?: boolean; /** The App ends up another account's than the one it was asked for in. */ makesIn?: string } = { down: false, life: 3600_000 }
   for (const name of repositories) {
     const dir = join(root, 'git', `${name}.git`)
     await mkdir(dir, { recursive: true })
     await sh('git', ['init', '-q', '--bare', '-b', 'main', dir])
     await sh('git', ['-C', dir, 'config', 'http.receivepack', 'true'])
   }
-  const appNow = () => apps.find((a) => !a.deleted)
-  const on = (repository: string) => Boolean(installation && !installation.suspended && appNow() && (installation.all || installation.repositories.some((r) => r.toLowerCase() === repository.toLowerCase())))
+  const has = (repository: string) => { const its = installations.get(ownerOf(repository)); return Boolean(its && (its.all || its.repositories.some((r) => r.toLowerCase() === repository.toLowerCase()))) }
+  const on = (repository: string) => has(repository) && !installations.get(ownerOf(repository))!.suspended && apps.some((a) => !a.deleted && a.owner === ownerOf(repository))
 
   const json = (res: ServerResponse, status: number, body?: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(body === undefined ? undefined : JSON.stringify(body)) }
   const bearer = (req: IncomingMessage) => /^(?:bearer|token) (.+)$/i.exec(req.headers.authorization ?? '')?.[1]
@@ -58,7 +65,7 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
   /** A token that's good for `repository`, with `permission` at `level`; how it's said on the way in is its own. */
   function good(token: string | undefined, repository?: string, permission?: string, level?: string) {
     const its = token ? tokens.get(token) : undefined
-    if (!its || its.revoked || its.expiresAt < Date.now() || !appNow()) return undefined
+    if (!its || its.revoked || its.expiresAt < Date.now() || apps.find((a) => a.id === its.app)?.deleted) return undefined
     if (repository && (!its.repositories.some((r) => r.toLowerCase() === repository.toLowerCase()) || !on(repository))) return undefined
     if (permission && its.permissions[permission] !== level && its.permissions[permission] !== 'write') return undefined
     return its
@@ -76,11 +83,14 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
     const route = `${req.method} ${url.pathname}`
 
     // github.com: the page a manifest is posted to, where the user confirms it.
-    if (route === 'POST /settings/apps/new') {
+    const organization = parts[0] === 'organizations' && parts.slice(2).join('/') === 'settings/apps/new' ? parts[1]!.toLowerCase() : undefined
+    if (route === 'POST /settings/apps/new' || (organization && req.method === 'POST')) {
+      // As GitHub says it to one who may not.
+      if (organization && accounts[organization] !== 'owner') { res.writeHead(404); return res.end('Page not found') }
       const manifest = JSON.parse((body as { manifest: string }).manifest)
       const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' } })
-      const id = 4000 + apps.length
-      const app: FakeApp = { id, slug: manifest.name, clientId: `Iv23li${id}`, name: manifest.name, owner: login, key: privateKey, manifest }
+      const id = 4000 + apps.length + codes.size
+      const app: FakeApp = { id, slug: manifest.name, clientId: `Iv23li${id}`, name: manifest.name, owner: state.makesIn ?? organization ?? login, type: organization ? 'Organization' : 'User', key: privateKey, manifest }
       const code = randomBytes(20).toString('hex')
       codes.set(code, app)
       res.writeHead(302, { location: `${manifest.redirect_url}?code=${code}&state=${encodeURIComponent(url.searchParams.get('state') ?? '')}` })
@@ -92,27 +102,34 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
       if (!app) return json(res, 404, { message: 'Not Found' })
       codes.delete(parts[1]!)
       apps.push(app)
-      return json(res, 201, { id: app.id, slug: app.slug, client_id: app.clientId, name: app.name, owner: { login, type: 'User' }, pem: app.key, webhook_secret: null, client_secret: 'a-client-secret', html_url: `https://github.com/apps/${app.slug}`, permissions: app.manifest.default_permissions, events: [] })
+      return json(res, 201, { id: app.id, slug: app.slug, client_id: app.clientId, name: app.name, owner: { login: app.owner, type: app.type }, pem: app.key, webhook_secret: null, client_secret: 'a-client-secret', html_url: `https://github.com/apps/${app.slug}`, permissions: app.manifest.default_permissions, events: [] })
+    }
+    if (parts[0] === 'users' && parts.length === 2) {
+      const name = parts[1]!.toLowerCase()
+      const kind = name === login ? 'person' : accounts[name]
+      return kind ? json(res, 200, { login: name, type: kind === 'person' ? 'User' : 'Organization' }) : json(res, 404, { message: 'Not Found' })
     }
     if (parts[0] === 'app' || (parts[0] === 'repos' && parts[3] === 'installation')) {
       const app = appOf(req)
       if (!app) return json(res, 401, { message: 'A JSON web token could not be decoded' })
-      const its = installation && { id: installation.id, account: { login }, repository_selection: installation.all ? 'all' : 'selected', suspended_at: installation.suspended ? new Date().toISOString() : null }
+      // A private App knows its owner's repositories alone.
+      const installation = installations.get(app.owner)
+      const its = installation && { id: installation.id, account: { login: app.owner }, repository_selection: installation.all ? 'all' : 'selected', suspended_at: installation.suspended ? new Date().toISOString() : null }
       if (route === 'GET /app/installations') return json(res, 200, its ? [its] : [])
       if (parts[0] === 'repos') {
         const repository = `${parts[1]}/${parts[2]}`
-        return its && (installation!.all || installation!.repositories.some((r) => r.toLowerCase() === repository.toLowerCase())) ? json(res, 200, its) : json(res, 404, { message: 'Not Found' })
+        return its && ownerOf(repository) === app.owner && has(repository) ? json(res, 200, its) : json(res, 404, { message: 'Not Found' })
       }
       if (parts[1] === 'installations' && parts[3] === 'access_tokens' && req.method === 'POST') {
         if (state.hold) await state.hold
         if (!installation || String(installation.id) !== parts[2]) return json(res, 404, { message: 'Not Found' })
-        const wanted = (body?.repositories as string[] | undefined)?.map((name) => `${login}/${name}`)
+        const wanted = (body?.repositories as string[] | undefined)?.map((name) => `${app.owner}/${name}`)
         if (wanted?.some((name) => !on(name))) return json(res, 422, { message: 'There is at least one repository that does not exist or is not accessible to the parent installation.' })
         const permissions = body?.permissions ?? app.manifest.default_permissions
         if (Object.entries(permissions).some(([name, level]) => app.manifest.default_permissions[name] !== level && app.manifest.default_permissions[name] !== 'write')) return json(res, 422, { message: 'The permissions requested are not granted to this installation.' })
-        const all = installation.all ? repositories : installation.repositories
+        const all = installation.all ? repositories.filter((r) => ownerOf(r) === app.owner) : installation.repositories
         // The newer format: long, with dots, to be taken as it is.
-        const token: FakeToken = { token: `ghs_${app.id}_${randomBytes(120).toString('base64url')}.${randomBytes(120).toString('base64url')}.${randomBytes(60).toString('base64url')}`, repositories: state.widen ? all : wanted ?? all, permissions, expiresAt: Date.now() + state.life }
+        const token: FakeToken = { app: app.id, token: `ghs_${app.id}_${randomBytes(120).toString('base64url')}.${randomBytes(120).toString('base64url')}.${randomBytes(60).toString('base64url')}`, repositories: state.widen ? all : wanted ?? all, permissions, expiresAt: Date.now() + state.life }
         tokens.set(token.token, token)
         return json(res, 201, { token: token.token, expires_at: new Date(token.expiresAt).toISOString(), permissions, repository_selection: wanted ? 'selected' : 'all', ...(wanted ? { repositories: token.repositories.map((full_name) => ({ full_name })) } : {}) })
       }
@@ -130,7 +147,7 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
     if (!good(token)) return json(res, 401, { message: 'Bad credentials' })
     if (route === 'GET /installation/repositories') return json(res, 200, { total_count: good(token)!.repositories.length, repositories: good(token)!.repositories.map((full_name) => ({ full_name })) })
     // What gh asks for.
-    const by = `${appNow()!.slug}[bot]`
+    const by = `${apps.find((a) => a.id === good(token)!.app)!.slug}[bot]`
     const pullJson = (p: FakePull) => ({ number: p.number, title: p.title, body: p.body, state: 'open', html_url: `https://github.com/${p.repository}/pull/${p.number}`, user: { login: p.by }, head: { ref: p.head }, base: { ref: p.base } })
     if (parts[0] === 'repos') {
       const repository = `${parts[1]}/${parts[2]}`
@@ -210,9 +227,12 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
     /** The tokens for a repository's work, not those that list where the App is. */
     given: () => [...tokens.values()].filter((t) => t.permissions.contents),
     dir: (repository: string) => join(root, 'git', `${repository}.git`),
-    install(repositories: string[], options: { all?: boolean } = {}) { installation = { id: 77, repositories, ...options } },
-    uninstall() { installation = undefined },
-    suspend(suspended = true) { if (installation) installation.suspended = suspended },
+    /** On these, each its owner's; an owner's not named here is left as it was. */
+    install(repositories: string[], options: { all?: boolean } = {}) {
+      for (const owner of new Set(repositories.map(ownerOf))) installations.set(owner, { id: 70 + owner.length, repositories: repositories.filter((r) => ownerOf(r) === owner), ...options })
+    },
+    uninstall(owner = login) { installations.delete(owner) },
+    suspend(suspended = true, owner = login) { const its = installations.get(owner); if (its) its.suspended = suspended },
     deleteApp() { for (const app of apps) app.deleted = true },
     /** The user, in the browser, from the page this computer opened: GitHub's form confirmed, and back. `alter` changes where they're sent back to. */
     async confirm(page: string, alter: (back: string) => string = (back) => back) {
@@ -220,9 +240,10 @@ export async function fakeGitHub({ login = 'acme', repositories = ['acme/app', '
       const unescape = (s: string) => s.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c)))
       const action = unescape(/action="([^"]+)"/.exec(text)![1]!), manifest = unescape(/name="manifest" value="([^"]+)"/.exec(text)![1]!)
       const asked = await fetch(action, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ manifest }) })
+      if (!asked.headers.get('location')) throw new Error(`GitHub said ${asked.status}`)
       const back = alter(asked.headers.get('location')!)
       const response = await fetch(back, { redirect: 'manual' })
-      return { manifest: JSON.parse(manifest), back, response, text: await response.text() }
+      return { action, manifest: JSON.parse(manifest), back, response, text: await response.text() }
     },
     /** github.com for a real git: what its proxy is, and the certificate to trust. */
     async https() {

@@ -1,4 +1,4 @@
-// The user's own GitHub App, as GitHub's API has it (api.github.com, as documented for 2026): made from a manifest the
+// The user's own GitHub Apps, one an account, as GitHub's API has them (api.github.com, as documented for 2026): made from a manifest the
 // user confirms in their browser, where it's installed, and installation tokens for one repository each. The App signs in
 // with a JWT made here from its private key; a VM only ever gets a token.
 //
@@ -8,7 +8,7 @@ import { createPrivateKey, createSign } from 'node:crypto'
 /** The least that pushes a branch, opens and comments on a pull request, and reads its checks. Not workflows, nor administration. */
 export const PERMISSIONS = { contents: 'write', pull_requests: 'write', metadata: 'read', checks: 'read', actions: 'read', statuses: 'read' } as const
 
-/** What's kept of the App beside its key: nothing secret. */
+/** What's kept of an App beside its key: nothing secret. `owner`: the account it's in, whose repositories alone it may be put on, as it's private. */
 export type App = { id: number; clientId: string; slug: string; name: string; owner: string; organization?: true }
 export type Installation = { id: number; owner: string; all: boolean; suspended: boolean }
 export type Token = { token: string; expiresAt: number; repository: string }
@@ -32,6 +32,9 @@ export function repositoryOf(url: string): string | undefined {
 }
 export const sameRepository = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 export const ownerOf = (repository: string) => repository.split('/')[0]!
+export const sameOwner = sameRepository
+/** An account's name, as GitHub has them (a managed user's ends in _company). */
+export const isAccount = (name: string) => /^[a-z\d](?:[\w-]{0,38})$/i.test(name)
 
 const base64url = (value: string | Buffer) => Buffer.from(value).toString('base64url')
 /** Who the App is, signed with its key, for 9 minutes from now (10 is the most; a minute back, for clocks that differ). */
@@ -78,16 +81,23 @@ export function createGitHub(hosts: GitHubHosts = GITHUB) {
     /** Where the user puts the App on repositories, or takes it off; and where they delete it. */
     installUrl: (app: App) => `${hosts.web}/apps/${encodeURIComponent(app.slug)}/installations/new`,
     settingsUrl: (app: App) => `${hosts.web}/${app.organization ? `organizations/${encodeURIComponent(app.owner)}/` : ''}settings/apps/${encodeURIComponent(app.slug)}/advanced`,
-    newUrl: (state: string) => `${hosts.web}/settings/apps/new?state=${encodeURIComponent(state)}`,
+    /** Where one is made: in the account of whoever is signed in there, or an organization's. */
+    newUrl: (state: string, organization?: string) => `${hosts.web}/${organization ? `organizations/${encodeURIComponent(organization)}/` : ''}settings/apps/new?state=${encodeURIComponent(state)}`,
+
+    /** Whose an account is, by its name, as it's written there; undefined: there's none. Public, so asked by nobody in particular. */
+    async account(name: string): Promise<{ login: string; organization: boolean } | undefined> {
+      const { status, body } = await ask('GET', `/users/${encodeURIComponent(name)}`, { ok: [404] })
+      return status === 404 ? undefined : { login: String(body?.login ?? name), organization: body?.type === 'Organization' }
+    },
 
     /** The App a manifest became, by the code GitHub sent the browser back with, and its private key. Once, within the hour. */
     async convert(code: string): Promise<{ app: App; key: string }> {
       const { body } = await ask('POST', `/app-manifests/${encodeURIComponent(code)}/conversions`)
-      if (typeof body?.id !== 'number' || typeof body.slug !== 'string' || typeof body.pem !== 'string') throw missing('App')
+      if (typeof body?.id !== 'number' || typeof body.slug !== 'string' || typeof body.pem !== 'string' || !isAccount(String(body.owner?.login ?? ''))) throw missing('App')
       return {
         app: {
-          id: body.id, clientId: String(body.client_id ?? ''), slug: body.slug, name: String(body.name ?? body.slug), owner: String(body.owner?.login ?? ''),
-          ...(body.owner?.type === 'Organization' ? { organization: true as const } : {}),
+          id: body.id, clientId: String(body.client_id ?? ''), slug: body.slug, name: String(body.name ?? body.slug), owner: String(body.owner.login),
+          ...(body.owner.type === 'Organization' ? { organization: true as const } : {}),
         },
         key: body.pem,
       }

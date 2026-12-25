@@ -111,7 +111,7 @@ async function setUp() {
   const allow = (on: boolean) => home.dispatch(ACTIONS.githubAllow, { project: project.id, on })
   hub.install(['acme/app'])
   await hub.confirm((await home.dispatch<{ url: string }>(ACTIONS.githubConnect, {})).url)
-  await view.until((v) => Boolean(v.repositories?.length), 'installed')
+  await view.until((v) => Boolean(v.apps[0]?.repositories?.length), 'installed')
   await allow(true)
 
   await home.until(async () => (await home.dispatch<{ id: string }[]>('place.list', { cwd: app })).some((p) => p.id === 'cloud-machines.cubicle'), 'the place offered')

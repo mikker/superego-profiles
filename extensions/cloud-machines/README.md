@@ -30,13 +30,17 @@ this extension makes them and answers for them: how one stands, start it, stop i
 
 ## GitHub access
 
-Agents on a VM can push branches and open pull requests, through a GitHub App of your own. Off until you turn it on, for
+Agents on a VM can push branches and open pull requests, through a GitHub App of your own in each account whose
+repositories they're to have, yours or an organization's. Off until you turn it on, for
 each project; which is yours alone to do.
 
-1. **Connect GitHub** (Settings → Cloud machines, or the page). Your browser goes to GitHub, which asks you to confirm a private App
-   in your account: contents and pull requests to write; metadata, checks, actions and commit statuses to read. Not
+1. **Connect GitHub** (Settings → Cloud machines, or the page; or from a project's settings, for whose its repository is).
+   Pick your own account or name an organization: your browser goes to GitHub, which asks you to confirm a private App there: contents and pull requests to write; metadata, checks, actions and commit statuses to read. Not
    workflows, not administration, no webhook. Its private key comes back to this computer, by a loopback address that's
-   there only for that (15 minutes at most) and takes only the answer it sent off for, and goes in Superego's secret store.
+   there only for that (15 minutes at most) and takes only the answer it sent off for, and goes in Superego's secret store, each account's its own.
+   In an organization, only its owners and those they let manage all its GitHub Apps can make one. GitHub shows anyone else a
+   page not found and tells Superego nothing, so it's said beforehand, and while it's waited for. Putting an App on an organization's
+   repositories is its owners' too.
 2. **Choose repositories** on GitHub.
 3. **GitHub access on cloud VMs** in the project's settings. It says what's missing, if anything: an `origin` on github.com,
    the App on it. A kept VM has it for the project it was made for; for others you put on it, turn each on there too
@@ -51,15 +55,15 @@ when asked.
   what this computer knows of the VM and the `origin` of the project's checkout here; what the VM says only picks among
   those. The switch and the App's being installed are checked each time.
 - **When it's over**: a token is revoked as the VM sleeps, is deleted or let go of, as a project's switch goes off (every VM's then, those still
-  allowed ask anew), as GitHub is disconnected, and as Superego here stops. One that can't be revoked then is tried again. If
+  allowed ask anew), as an account is disconnected (likewise), and as Superego here stops. One that can't be revoked then is tried again. If
   this computer dies with one out, it ends by itself within the hour.
 - **Where it is**: in memory here, and in the git or gh it was made for. Not on a disk, in a log, a template or a transcript.
   But an agent there may ask for one as git does, and could show it: `gh auth token` is refused, asking for it by hand isn't.
 - **What it can do that you may not expect**: push to *any* branch GitHub doesn't protect, `main` too, force-pushes and
   deletions included, and merge a pull request. Protect `main` on GitHub to have that refused. It can't push a commit that changes a workflow file.
 - **Whose name**: commits are yours, by name and email; pull requests and comments are the App's bot's (`<App>[bot]`).
-- **Whose repositories**: a private App goes only on its owner's own. An organization's need an App made in that
-  organization, which isn't done from here yet.
+- **Whose repositories**: a private App goes only on its own account's, so each account has one, picked by whose the
+  project's repository is. Someone else's own account is theirs alone to connect.
 - **This computer asleep, offline or restarting**: git and gh there fail at once, saying so, and never ask for a password.
   Nothing is kept for them there. Archiving is as ever: branches come home, pushed or not.
 - **What a project brings wins**: a credential helper, an ssh key or `~/.netrc` its setup leaves, a `GH_TOKEN` or `GITHUB_TOKEN` in the
@@ -67,8 +71,8 @@ when asked.
   it would hand that helper the token to keep.
 - `.agents/setup` runs before the VM is linked to, so it has no access; `.agents/resume` does.
 
-**Disconnect…** revokes what's out, forgets the key and turns every project off; the App itself is yours to delete on GitHub,
-where it leads you.
+**Disconnect…**, for each account, revokes what's out, forgets its key and turns off the projects whose repository is that
+account's; the App itself is yours to delete on GitHub, where it leads you.
 
 ## A thread's own VM
 

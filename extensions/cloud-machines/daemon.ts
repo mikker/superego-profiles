@@ -108,21 +108,31 @@ function setup(superego: DaemonApi, options: CloudOptions) {
       ...(on(KEY.copyProfiles) ? (await profilesHere()).map((p) => ({ id: 'profiles' as const, from: p.dir, to: `.superego/profiles/${p.name}` })) : []),
     ]
   }
-  // The user's GitHub App, and which projects' VMs may use it. Its key is this extension's to keep, in the secret store.
+  // The user's GitHub Apps, one an account, and which projects' VMs may use them. Their keys are this extension's to keep, in the secret store.
   const githubFile = superego.jsonFile<Json>('github.json', {
     empty: NO_GITHUB as unknown as Json,
-    check: (data) => Array.isArray((data as unknown as KeptGitHub)?.projects) ? undefined : 'it has no list of projects',
+    check: (data) => Array.isArray((data as unknown as KeptGitHub)?.projects) && Array.isArray((data as unknown as KeptGitHub).apps) ? undefined : 'it has no lists of Apps and projects',
     trouble: (words) => { if (words) superego.problem(`cloud-machines: its GitHub file: ${words}`) },
   })
-  const githubValue = superego.value<Json>(GITHUB, { projects: [] })
+  const githubValue = superego.value<Json>(GITHUB, { apps: [], projects: [] })
   superego.settings.register({
     id: GITHUB, title: 'GitHub access for cloud VMs', ui: GITHUB, order: 72, value: GITHUB,
-    settings: [{ key: KEY.githubKey, title: 'GitHub App key', type: { type: 'secret' as const }, hidden: () => true }],
+    settings: [],
   })
+  const declared = new Set<string>()
+  /** Where an account's key is kept: a secret of its own, declared (never shown) as there's one to keep, or one kept is read. */
+  const keyFor = (owner: string) => {
+    const key = `${KEY.githubKey}.${owner}`
+    if (!declared.has(owner)) {
+      declared.add(owner)
+      superego.settings.register({ id: `${GITHUB}.${owner}`, title: `GitHub App key, ${owner}`, settings: [{ key, title: `GitHub App key, ${owner}`, type: { type: 'secret' as const }, hidden: () => true }] })
+    }
+    return key
+  }
   const github = createGitHubAccess({
     ...options.github,
     file: { read: async () => await githubFile.read() as unknown as KeptGitHub, save: (kept) => githubFile.save(kept as unknown as Json) },
-    key: { get: () => superego.secrets.get(KEY.githubKey), set: (key) => superego.secrets.set(KEY.githubKey, key) },
+    key: { get: (owner) => superego.secrets.get(keyFor(owner)), set: (owner, key) => superego.secrets.set(keyFor(owner), key) },
     project: async (id) => { try { return await superego.projects.get(id) } catch { return undefined } },
     projectOf: async (dir) => (await superego.projects.of(dir))?.id,
     origin: (dir) => g.run(dir, ['remote', 'get-url', 'origin']),
@@ -375,9 +385,9 @@ function setup(superego: DaemonApi, options: CloudOptions) {
   act(ACTIONS.remove, 'Delete a cloud machine', obj({ id: str() }), ({ id }) => engine.remove(id))
   act(ACTIONS.removeLeft, 'Delete a Box left behind', obj({ box: str() }), ({ box }) => engine.removeLeft(box))
   act(ACTIONS.sleep, 'Put a cloud machine to sleep', obj({ id: str() }), ({ id }) => engine.sleep(id))
-  act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({}), () => github.connect())
+  act(ACTIONS.githubConnect, 'Connect GitHub for cloud VMs', obj({ organization: opt(str()) }), ({ organization }) => github.connect(organization))
   act(ACTIONS.githubCancel, 'Give up connecting GitHub', obj({}), async () => github.cancel())
-  act(ACTIONS.githubDisconnect, 'Disconnect GitHub from cloud VMs', obj({}), () => github.disconnect())
+  act(ACTIONS.githubDisconnect, 'Disconnect an account’s GitHub from cloud VMs', obj({ owner: str() }), ({ owner }) => github.disconnect(owner))
   act(ACTIONS.githubAllow, 'Give a project’s cloud VMs access to GitHub, or take it back', obj({ project: str(), on: bool() }), ({ project, on }) => github.allow(project, on))
   act(ACTIONS.githubOn, 'Give a cloud machine access to GitHub for another project, or take it back', obj({ id: str(), project: str(), on: bool() }), ({ id, project, on }) => engine.githubOn(id, project, on))
   act(ACTIONS.setup, 'Run .agents/setup again', obj({ id: str() }), ({ id }) => engine.rerunSetup(id))

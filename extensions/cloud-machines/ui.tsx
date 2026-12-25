@@ -2,8 +2,8 @@
 // the templates; what was left behind; New…), and the rows of Settings' "Copied to new cloud VMs". A machine that belongs
 // to a thread is lived with in its thread: here it's named by it, slept and woken. A kept one is updated and deleted here
 // too. Waking and deleting are the core's (machine.wake, machine.delete); what's asked as one goes is drawn by
-// Superego's own row (MachineJob). In a machine's thread, one line: its setup failed. The user's GitHub App, on the page
-// and in Settings, and in a project's settings the switch that lets its VMs use it. Everything that spends, deletes or
+// Superego's own row (MachineJob). In a machine's thread, one line: its setup failed. The user's GitHub Apps, one an account, on the
+// page and in Settings, and in a project's settings the switch that lets its VMs use its owner's. Everything that spends, deletes or
 // gives access is a consent action: only the user does it from here.
 import { useEffect, useState } from 'react'
 import {
@@ -13,7 +13,7 @@ import {
 } from 'superego/ui'
 import {
   about, ACTIONS, COPIES, dollars, GITHUB, METHODS, PAGE, PROVIDER_NAMES, STEP_WORDS, VALUE,
-  type Before, type CopyRow, type GitHubProject, type GitHubView, type MachineView, type Options, type Overview, type Shown, type TemplateView,
+  type Before, type CopyRow, type GitHubApp, type GitHubProject, type GitHubView, type MachineView, type Options, type Overview, type Shown, type TemplateView,
 } from './shared.ts'
 
 const WORDS: Record<Shown, string> = {
@@ -152,7 +152,7 @@ function Row({ machine, m }: { machine: MachineEntry; m: MachineView }) {
             <Menu.Item onClick={() => setOpen('log')}>Show log…</Menu.Item>
             {awake && m.project && <Menu.Item onClick={() => run(ACTIONS.setup)}>Run setup again</Menu.Item>}
             {awake && kept && m.owned && <Menu.Item onClick={() => run(ACTIONS.update)}>Update Superego</Menu.Item>}
-            {kept && m.owned && github?.app && <Menu.Item onClick={() => setOpen('github')}>GitHub access…</Menu.Item>}
+            {kept && m.owned && Boolean(github?.apps.length) && <Menu.Item onClick={() => setOpen('github')}>GitHub access…</Menu.Item>}
             {goes && <Menu.Separator />}
             {goes && <Menu.Item onClick={() => setOpen('delete')}>Delete…</Menu.Item>}
           </Menu.Popup>
@@ -209,45 +209,116 @@ function useReturned() {
   return times
 }
 
-/** The user's GitHub App: made, put on repositories, let go of. */
+/**
+ * Which account to connect: the user's own, or an organization's by its name, each with an App of its own. `owner`: the
+ * one a project's repository is in, where it's asked from there.
+ */
+function Connect({ machine, github, owner, onClose }: { machine: MachineEntry; github: GitHubView; owner?: { owner: string; organization?: true }; onClose(): void }) {
+  const { act, error } = useAct(machine)
+  const own = github.apps.some((a) => !a.organization)
+  const [kind, setKind] = useState<string | null>(owner?.organization || own ? 'organization' : 'own')
+  const [name, setName] = useState(owner?.organization ? owner.owner : '')
+  const [busy, setBusy] = useState(false)
+  const organization = kind === 'organization' ? name.trim() : undefined
+  const go = () => {
+    if (busy || organization === '') return
+    setBusy(true)
+    void act(ACTIONS.githubConnect, organization === undefined ? {} : { organization }).then((begun) => {
+      window.open((begun as { url: string }).url, '_blank', 'noopener,noreferrer')
+      onClose()
+    }, () => setBusy(false))
+  }
+  return (
+    <Dialog title="Connect GitHub" onClose={onClose} footer={<>
+      <Button onClick={onClose}>Cancel</Button>
+      <Button variant="primary" disabled={busy || organization === ''} onClick={go}>Go on to GitHub</Button>
+    </>}>
+      <form className="cm-form" onSubmit={(e) => { e.preventDefault(); go() }}>
+        <label className="cm-form__field"><span>Whose repositories</span>
+          <Select aria-label="Whose repositories" value={kind} onChange={setKind} options={[...(own ? [] : [{ value: 'own', label: owner && !owner.organization ? `Your own account (${owner.owner})` : 'Your own account' }]), { value: 'organization', label: 'An organization’s' }]} />
+        </label>
+        {kind === 'organization' && (
+          <label className="cm-form__field"><span>Organization</span>
+            <TextField autoFocus={!name} aria-label="Organization" value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+        )}
+        {kind === 'organization' && <p className="cm-empty">Only its owners, and those they let manage all its GitHub Apps, can connect it.</p>}
+        {error && <p className="cm-row__error superego-selectable" role="alert">{error}</p>}
+      </form>
+    </Dialog>
+  )
+}
+
+/** One being made, waited for in the browser. */
+function Connecting({ machine, connecting }: { machine: MachineEntry; connecting: NonNullable<GitHubView['connecting']> }) {
+  const { act, error } = useAct(machine)
+  return (
+    <div className="cm-copies__row">
+      <div className="cm-row__what">
+        <span className="cm-row__name superego-selectable">Confirm the App{connecting.organization ? ` for ${connecting.organization}` : ''} in the browser on this computer</span>
+        <span className="cm-row__stands superego-selectable">
+          {connecting.who && <>Page not found on GitHub? {connecting.who} </>}<a href={connecting.url} target="_blank" rel="noreferrer">Open the page again</a>
+        </span>
+        {error && <span className="cm-row__error superego-selectable" role="alert">{error}</span>}
+      </div>
+      <div className="cm-row__actions"><Button onClick={() => void act(ACTIONS.githubCancel, {}).catch(() => { /* said beside it */ })}>Cancel</Button></div>
+    </div>
+  )
+}
+
+/** An account connected: where its App is, and letting go of it. */
+function Account({ machine, app, onLeft }: { machine: MachineEntry; app: GitHubApp; onLeft(): void }) {
+  const { act } = useAct(machine)
+  const [asking, setAsking] = useState(false)
+  const none = app.repositories?.length === 0 && !app.all
+  return (
+    <div className="cm-copies__row" data-owner={app.owner}>
+      <div className="cm-row__what">
+        <span className="cm-row__name superego-selectable">{app.owner}</span>
+        <span className="cm-row__stands superego-selectable">{app.name} · {
+          app.all ? 'all repositories' : !app.repositories ? 'asking where it’s installed' : none ? 'on no repositories yet' : `on ${app.repositories.map((r) => r.slice(r.indexOf('/') + 1)).join(', ')}${app.more ? ' and more' : ''}`
+        }</span>
+        {app.problem && <span className="cm-row__error superego-selectable" role="alert">{app.problem}</span>}
+      </div>
+      <div className="cm-row__actions">
+        <Button variant={none ? 'primary' : 'default'} onClick={() => window.open(app.install, '_blank', 'noopener,noreferrer')}>Choose repositories</Button>
+        <Button onClick={() => setAsking(true)}>Disconnect…</Button>
+      </div>
+      {asking && (
+        <ConfirmDialog title={`Disconnect ${app.owner}?`} tone="danger" confirmLabel="Disconnect" onClose={() => setAsking(false)}
+          description="GitHub access goes off for every project of its repositories. The App’s key is removed from this computer."
+          onConfirm={() => act(ACTIONS.githubDisconnect, { owner: app.owner }).then(onLeft)} />
+      )}
+    </div>
+  )
+}
+
+/** The user's GitHub Apps, one for each account connected: made, put on repositories, let go of. */
 export function GitHub({ machine }: { machine: MachineEntry }) {
   const github = useValue<GitHubView>(machine, GITHUB)
-  const { act, error } = useAct(machine)
   const returned = useReturned()
-  useMethod(machine.id, METHODS.github, {}, { enabled: Boolean(github?.app), refresh: returned })
-  const [asking, setAsking] = useState(false)
-  /** Where the App that was let go of just now is deleted. */
-  const [left, setLeft] = useState<string>()
+  useMethod(machine.id, METHODS.github, {}, { enabled: Boolean(github?.apps.length), refresh: returned })
+  const [picking, setPicking] = useState(false)
+  /** Where the App that was let go of last is deleted. */
+  const [left, setLeft] = useState<GitHubApp>()
   if (!github) return null
-  const { app, connecting } = github
-  const connect = () => act(ACTIONS.githubConnect, {}).then((begun) => { setLeft(undefined); window.open((begun as { url: string }).url, '_blank', 'noopener,noreferrer') }, () => { /* said below */ })
-  const on = [...(github.all ?? []).map((owner) => `all of ${owner}’s repositories`), ...(github.repositories ?? []).filter((r) => !github.all?.some((owner) => r.toLowerCase().startsWith(`${owner.toLowerCase()}/`)))]
+  const { apps, connecting } = github
+  const again = left && apps.some((a) => a.owner === left.owner)
   return (
     <div className="cm-github">
-      <div className="cm-copies__row">
-        <div className="cm-row__what">
-          <span className="cm-row__name superego-selectable">{app ? app.name : connecting ? 'Confirm the App in the browser on this computer' : 'Not connected'}</span>
-          <span className="cm-row__stands superego-selectable">{
-            app ? on.length ? `On ${on.join(', ')}${github.more ? ' and more' : ''}` : github.repositories ? 'On no repositories yet' : 'Asking where it’s installed'
-              : connecting ? <a href={connecting.url} target="_blank" rel="noreferrer">Open the page again</a>
-              : 'With a GitHub App of your own, agents on cloud VMs push branches and open pull requests.'
-          }</span>
+      {apps.map((app) => <Account key={app.owner} machine={machine} app={app} onLeft={() => setLeft(app)} />)}
+      {connecting ? <Connecting machine={machine} connecting={connecting} /> : (
+        <div className="cm-copies__row">
+          <div className="cm-row__what">
+            {!apps.length && <span className="cm-row__name">Not connected</span>}
+            {!apps.length && <span className="cm-row__stands">With a GitHub App of your own, agents on cloud VMs push branches and open pull requests.</span>}
+          </div>
+          <div className="cm-row__actions"><Button variant={apps.length ? 'default' : 'primary'} onClick={() => setPicking(true)}>{apps.length ? 'Connect another account…' : 'Connect GitHub…'}</Button></div>
         </div>
-        <div className="cm-row__actions">
-          {app ? <>
-            <Button variant={github.repositories && !on.length ? 'primary' : 'default'} onClick={() => window.open(app.install, '_blank', 'noopener,noreferrer')}>Choose repositories</Button>
-            <Button onClick={() => setAsking(true)}>Disconnect…</Button>
-          </> : connecting ? <Button onClick={() => void act(ACTIONS.githubCancel, {}).catch(() => { /* said below */ })}>Cancel</Button>
-            : <Button variant="primary" onClick={() => void connect()}>Connect GitHub</Button>}
-        </div>
-      </div>
-      {left && !app && !connecting && <p className="cm-github__note">The App is still on GitHub. <a href={left} target="_blank" rel="noreferrer">Delete it there</a></p>}
-      {(error ?? github.problem) && <p className="cm-row__error superego-selectable" role="alert">{error ?? github.problem}</p>}
-      {asking && app && (
-        <ConfirmDialog title="Disconnect GitHub?" tone="danger" confirmLabel="Disconnect" onClose={() => setAsking(false)}
-          description={github.projects.length ? `GitHub access goes off for ${count(github.projects.length, 'project')}. The App’s key is removed from this computer.` : 'The App’s key is removed from this computer.'}
-          onConfirm={() => act(ACTIONS.githubDisconnect, {}).then(() => setLeft(app.settings))} />
       )}
+      {left && !again && <p className="cm-github__note">{left.owner}’s App is still on GitHub. <a href={left.settings} target="_blank" rel="noreferrer">Delete it there</a></p>}
+      {github.problem && <p className="cm-row__error superego-selectable" role="alert">{github.problem}</p>}
+      {picking && <Connect machine={machine} github={github} onClose={() => setPicking(false)} />}
     </div>
   )
 }
@@ -260,10 +331,12 @@ function GitHubSettings({ target }: SettingsComponentProps) {
 export function ProjectGitHub({ machine, project }: SlotProps['project.settings']) {
   const github = useValue<GitHubView>(machine, GITHUB)
   const returned = useReturned()
-  const { data, error: failed } = useMethod<GitHubProject>(machine.id, METHODS.githubProject, { id: project.id }, { refresh: `${returned} ${JSON.stringify([github?.app?.name, github?.repositories, github?.projects])}`, throttleMs: 300 })
+  const { data, error: failed } = useMethod<GitHubProject>(machine.id, METHODS.githubProject, { id: project.id }, { refresh: `${returned} ${JSON.stringify([github?.apps, github?.projects])}`, throttleMs: 300 })
   const { act, error } = useAct(machine)
-  const shell = useShell()
+  const [connecting, setConnecting] = useState(false)
   const { fix } = data ?? {}
+  /** Being connected, from here or anywhere. */
+  const underway = fix?.connect && github?.connecting
   const missing = data?.missing ?? failed?.message
   return (
     <div className="setting project-setting" data-key="cloudGitHub">
@@ -273,10 +346,12 @@ export function ProjectGitHub({ machine, project }: SlotProps['project.settings'
           {missing ?? (data ? `Agents there can push to ${data.repository}, any branch GitHub doesn’t protect, and open pull requests as the App.` : 'Loading…')}
           {fix?.url && <> <a href={fix.url} target="_blank" rel="noreferrer">{fix.label}</a></>}
         </div>
-        {error && <div className="setting__error superego-selectable" role="alert">{error}</div>}
+        {underway && <Connecting machine={machine} connecting={underway} />}
+        {(error ?? (fix?.connect && github?.problem)) && <div className="setting__error superego-selectable" role="alert">{error ?? github?.problem}</div>}
       </div>
       <div className="setting__control cm-github__control">
-        {fix?.settings && <Button onClick={() => shell.openSettings(`${machine.id}#extensions`)}>{fix.label}</Button>}
+        {fix?.connect && !underway && <Button onClick={() => setConnecting(true)}>{fix.label}…</Button>}
+        {connecting && github && fix?.connect && <Connect machine={machine} github={github} owner={fix.connect} onClose={() => setConnecting(false)} />}
         <Switch label="GitHub access on cloud VMs" checked={data?.on === true} disabled={!data || (Boolean(missing) && !data.on)} onChange={(on) => void act(ACTIONS.githubAllow, { project: project.id, on }).catch(() => { /* said beside it */ })} />
       </div>
     </div>
@@ -570,6 +645,7 @@ const STYLES = `
 .cm-github__control { display: flex; align-items: center; gap: var(--superego-space-3); }
 .cm-github a, .project-setting[data-key="cloudGitHub"] a { color: var(--superego-accent); }
 .cm-github__note { margin: 4px 0 0; font-size: var(--superego-text-sm); color: var(--superego-muted); }
+.setting__label > .cm-copies__row { border-top: 0; padding: var(--superego-space-2) 0 0; }
 .cm-form { display: flex; flex-direction: column; gap: var(--superego-space-3); min-width: min(420px, 80vw); }
 .cm-form__field { display: flex; flex-direction: column; gap: var(--superego-space-1); font-size: var(--superego-text-sm); color: var(--superego-muted); }
 .cm-form__switch { display: flex; align-items: center; gap: var(--superego-space-2); color: var(--superego-text); }

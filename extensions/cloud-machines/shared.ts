@@ -19,7 +19,7 @@ export const KEY = {
   copySkills: 'cloud-machines.copySkills',
   copyProfiles: 'cloud-machines.copyProfiles',
   copyLocal: 'cloud-machines.copyLocalInstructions',
-  /** The GitHub App's private key: kept by this extension, in Superego's secret store. */
+  /** The GitHub Apps' private keys, each under this and its account's name: kept by this extension, in Superego's secret store. */
   githubKey: 'cloud-machines.github.app-key',
 } as const
 
@@ -45,24 +45,19 @@ export type CopyRow = { key: string; title: string; detail: string; on: boolean;
 
 export const VALUE = 'cloud-machines.machines'
 
-/** The settings section of the user's GitHub App, and its live value (`GitHubView`). */
+/** The settings section of the user's GitHub Apps, and its live value (`GitHubView`). */
 export const GITHUB = 'cloud-machines.github'
-/**
- * GitHub access as the window has it: the App, if there is one, with where it's put on repositories (`install`) and
- * deleted (`settings`); the page to go on at while one is being made; the repositories it's on, as last asked (`all`: every
- * one of these accounts'); the projects switched on.
- */
+/** An App as the window has it: whose, where it's put on repositories (`install`) and deleted (`settings`), and those it's on, as last asked (`all` of its account's, `more` than are named). */
+export type GitHubApp = { owner: string; organization?: true; name: string; install: string; settings: string; repositories?: string[]; more?: true; all?: true; problem?: string }
+/** GitHub access as the window has it: an App for each account connected; the page to go on at while one is being made (`who` can, in an organization); the projects switched on. */
 export type GitHubView = {
   projects: string[]
-  app?: { name: string; owner: string; install: string; settings: string }
-  connecting?: { url: string; until: number }
-  repositories?: string[]
-  more?: true
-  all?: string[]
+  apps: GitHubApp[]
+  connecting?: { url: string; until: number; organization?: string; who?: string }
   problem?: string
 }
-/** A project's access: on or off, its repository, and what stands in the way of it, with where that's done. */
-export type GitHubProject = { on: boolean; repository?: string; missing?: string; fix?: { label: string; url?: string; settings?: true } }
+/** A project's access: on or off, its repository, and what stands in the way of it, with where that's done: on GitHub (`url`), or by connecting the repository's owner. */
+export type GitHubProject = { on: boolean; repository?: string; missing?: string; fix?: { label: string; url?: string; connect?: { owner: string; organization?: true } } }
 export const PAGE = 'cloud-machines.page'
 
 /** The label every Box it makes carries, its value this daemon's machine id: what it lists, sleeps and deletes by. */

@@ -1,4 +1,4 @@
-// Making the user's GitHub App: GitHub's manifest flow, from a page of this computer's own. The page (a loopback address
+// Making a GitHub App of the user's, in their own account or an organization's: GitHub's manifest flow, from a page of this computer's own. The page (a loopback address
 // nobody else can guess) sends the App's manifest to GitHub, where the user names it and confirms; GitHub sends the browser
 // back here with a code, taken only with the `state` it was sent off with, and the code is exchanged for the App and its
 // key. The address is there for as long as that takes, 15 minutes at most.
@@ -13,17 +13,20 @@ const HOMEPAGE = 'https://github.com/githubnext/superego'
 const same = (a: string, b: string) => { const [x, y] = [Buffer.from(a), Buffer.from(b)]; return x.length === y.length && timingSafeEqual(x, y) }
 const escape = (text: string) => text.replace(/[&"<>']/g, (c) => `&#${c.charCodeAt(0)};`)
 
-/** What GitHub is to make: private to the user's account, no webhook, no events. A name is unique on GitHub, and the user's to change there. */
+/** What GitHub is to make: private to its account, no webhook, no events. A name is unique on GitHub, and the user's to change there. */
 export const manifestOf = (redirect: string) => ({
   name: `superego-vms-${randomBytes(3).toString('hex')}`, url: HOMEPAGE, redirect_url: redirect, public: false,
   description: 'Lets Superego’s cloud VMs push branches and open pull requests on the repositories it’s installed on.',
   default_permissions: PERMISSIONS, default_events: [],
 })
 
+/** Who may, said beforehand: GitHub shows one who can't a page not found, and sends nobody back. */
+export const whoCan = (organization: string) => `Only ${organization}’s owners, and those they let manage all its GitHub Apps, can make one there.`
+
 export type Connecting = { url: string; until: number; close(): void }
 
-/** `made`: keep the App and its key; a throw is said in the browser. `over`: the address is gone, however it ended. */
-export async function connecting(github: GitHub, { made, over, last = FOR }: { made(app: App, key: string): Promise<void>; over(error?: string): void; last?: number }): Promise<Connecting> {
+/** `organization`: made there, not in the account of whoever's signed in. `made`: keep the App and its key; a throw is said in the browser. `over`: the address is gone, however it ended. */
+export async function connecting(github: GitHub, { organization, made, over, last = FOR }: { organization?: string; made(app: App, key: string): Promise<void>; over(error?: string): void; last?: number }): Promise<Connecting> {
   const page = randomBytes(24).toString('base64url')
   const state = randomBytes(32).toString('base64url')
   let origin = ''
@@ -44,7 +47,7 @@ export async function connecting(github: GitHub, { made, over, last = FOR }: { m
     // Another name for this address is a page elsewhere reaching in.
     if (req.headers.host !== origin.slice('http://'.length) || req.method !== 'GET') return answer(res, 403, '<p>Not here.</p>')
     if (url.pathname === `/${page}` && !taken) {
-      return answer(res, 200, `<form method="post" action="${escape(github.newUrl(state))}"><input type="hidden" name="manifest" value="${escape(JSON.stringify(manifestOf(`${origin}/made`)))}"><p>GitHub asks you next to confirm the App.</p><button>Go on to GitHub</button></form><script>document.forms[0].submit()</script>`)
+      return answer(res, 200, `<form method="post" action="${escape(github.newUrl(state, organization))}"><input type="hidden" name="manifest" value="${escape(JSON.stringify(manifestOf(`${origin}/made`)))}"><p>GitHub asks you next to confirm the App${organization ? `, in ${escape(organization)}. ${escape(whoCan(organization))} Others are shown a page not found` : ''}.</p><button>Go on to GitHub</button></form>${organization ? '' : '<script>document.forms[0].submit()</script>'}`)
     }
     if (url.pathname !== '/made') return answer(res, 404, '<p>Nothing here.</p>')
     // Sent by anyone else, it changes nothing: the one that's waited for may still come.
@@ -68,7 +71,7 @@ export async function connecting(github: GitHub, { made, over, last = FOR }: { m
   })
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-  const timer = setTimeout(() => end('It wasn’t confirmed on GitHub within 15 minutes'), last)
+  const timer = setTimeout(() => end(`it wasn’t confirmed on GitHub in time${organization ? `. ${whoCan(organization)}` : ''}`), last)
   timer.unref?.()
   function end(error?: string) {
     if (closed) return

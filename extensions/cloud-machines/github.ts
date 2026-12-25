@@ -1,4 +1,5 @@
-// GitHub access for the VMs, all of it decided here: the user's own App and its key, which projects they switched on, and
+// GitHub access for the VMs, all of it decided here: the user's own Apps, one for each account their
+// repositories are in, and their keys; which projects they switched on; and
 // what a VM that asks is answered (`asked`, over the link it's reached by: MachineOwner.asked). A VM is known by the link
 // it asks over, its projects by this computer's record of it, and each one's repository by the `origin` of the project's
 // checkout here: what it says only picks among those. Its token is for that repository alone, lasts an hour at most, is
@@ -6,8 +7,8 @@
 //
 // No token, nor the key, is ever in a value, a log, an error, a file (the key is in Superego's secret store) or a command.
 import { RpcError, type Json } from 'superego'
-import { createGitHub, GitHubError, jwtOf, ownerOf, repositoryOf, sameRepository, type App, type GitHubHosts, type Installation, type Token } from './github-app.ts'
-import { connecting, type Connecting } from './github-connect.ts'
+import { createGitHub, GitHubError, isAccount, jwtOf, ownerOf, repositoryOf, sameOwner, sameRepository, type App, type GitHubHosts, type Installation, type Token } from './github-app.ts'
+import { connecting, whoCan, type Connecting } from './github-connect.ts'
 import type { GitHubProject, GitHubView } from './shared.ts'
 
 /** What a VM asks: its name, as `superego ask-home` there gives it. */
@@ -18,9 +19,9 @@ const RENEW = 10 * 60_000
 /** Once connected, how often it's looked whether the App is on a repository yet, and for how long. */
 const LOOK_EVERY = 5_000, LOOK_FOR = 15 * 60_000
 
-/** What's kept on disk: the App, but its key; and the projects switched on, by id. */
-export type KeptGitHub = { app?: App; projects: string[] }
-export const NO_GITHUB: KeptGitHub = { projects: [] }
+/** What's kept on disk: each account's App, but its key; and the projects switched on, by id. */
+export type KeptGitHub = { apps: App[]; projects: string[] }
+export const NO_GITHUB: KeptGitHub = { apps: [], projects: [] }
 
 /** A VM as this computer has it: its record's id, and the projects it's for. */
 export type Asking = { id: string; name: string; projects: { id?: string; name: string; source?: string }[] }
@@ -28,7 +29,8 @@ export type Asking = { id: string; name: string; projects: { id?: string; name: 
 export type GitHubDeps = {
   hosts?: GitHubHosts
   file: { read(): Promise<KeptGitHub>; save(kept: KeptGitHub): Promise<void> }
-  key: { get(): Promise<string | undefined>; set(key: string | null): Promise<void> }
+  /** The key of an account's App, by its name in lowercase. */
+  key: { get(owner: string): Promise<string | undefined>; set(owner: string, key: string | null): Promise<void> }
   project(id: string): Promise<{ id: string; name: string; paths: string[] } | undefined>
   /** The project a folder here is of. */
   projectOf(dir: string): Promise<string | undefined>
@@ -49,12 +51,15 @@ export function createGitHubAccess(deps: GitHubDeps) {
   const github = createGitHub(deps.hosts)
   let kept: KeptGitHub = structuredClone(NO_GITHUB)
   let closed = false
-  let open: Connecting | undefined
+  let open: (Connecting & { organization?: string }) | undefined
   let connectProblem: string | undefined
-  let installed: { list: Installation[]; names: string[]; more: boolean; at: number } | undefined
-  let looking: ReturnType<typeof setTimeout> | undefined
-  let checkProblem: string | undefined
-  let signed: { jwt: string; until: number; app: number } | undefined
+  /** Each App's, by its id: where it is on, as last asked, or what was wrong with asking; who it signs in as for now. */
+  const installed = new Map<number, { all: boolean; names: string[]; more: boolean }>()
+  const problems = new Map<number, string>()
+  const signed = new Map<number, { jwt: string; until: number }>()
+  const looking = new Map<number, ReturnType<typeof setTimeout>>()
+  /** Whether an account is an organization, once GitHub said. */
+  const kinds = new Map<string, boolean>()
 
   /**
    * The tokens there are, by VM and repository; and every one not yet over, revoked together. `at`, and
@@ -75,111 +80,150 @@ export function createGitHubAccess(deps: GitHubDeps) {
   load.catch(() => {}) // Said by whoever asks.
   const save = async () => { show(); await deps.file.save(kept) }
 
+  /** The App of the account a repository is in: the only one that can be on it. */
+  const appFor = (owner: string) => kept.apps.find((a) => sameOwner(a.owner, owner))
+  const there = (app: App) => kept.apps.includes(app)
+
   function show() {
     if (closed) return
-    const { app } = kept
-    const problem = connectProblem ?? checkProblem ?? (undead.size ? `A token couldn’t be revoked yet, and is tried again: it ends by itself at ${new Date(Math.max(...[...undead].map((t) => t.expiresAt))).toLocaleTimeString(undefined, { timeStyle: 'short' })}` : undefined)
+    const problem = connectProblem ?? (undead.size ? `A token couldn’t be revoked yet, and is tried again: it ends by itself at ${new Date(Math.max(...[...undead].map((t) => t.expiresAt))).toLocaleTimeString(undefined, { timeStyle: 'short' })}` : undefined)
     deps.publish({
       projects: [...kept.projects],
-      ...(app ? { app: { name: app.name, owner: app.owner, install: github.installUrl(app), settings: github.settingsUrl(app) } } : {}),
-      ...(open ? { connecting: { url: open.url, until: open.until } } : {}),
-      ...(app && installed ? { repositories: installed.names, ...(installed.more ? { more: true } : {}), all: installed.list.filter((i) => i.all).map((i) => i.owner) } : {}),
+      apps: kept.apps.map((app) => {
+        const on = installed.get(app.id), wrong = problems.get(app.id)
+        return {
+          owner: app.owner, ...(app.organization ? { organization: true as const } : {}), name: app.name, install: github.installUrl(app), settings: github.settingsUrl(app),
+          ...(on ? { repositories: on.names, ...(on.more ? { more: true as const } : {}), ...(on.all ? { all: true as const } : {}) } : {}), ...(wrong ? { problem: wrong } : {}),
+        }
+      }),
+      ...(open ? { connecting: { url: open.url, until: open.until, ...(open.organization ? { organization: open.organization, who: whoCan(open.organization) } : {}) } } : {}),
       ...(problem ? { problem } : {}),
     })
   }
 
-  async function signedIn(): Promise<string> {
-    const { app } = kept
-    if (!app) throw new RpcError('not_connected', `GitHub isn’t connected: connect it in ${SETTINGS}.`)
-    if (signed && signed.app === app.id && signed.until > Date.now()) return signed.jwt
-    const key = await deps.key.get()
-    if (!key) throw new RpcError('not_connected', `The GitHub App’s key is gone: disconnect GitHub and connect it again in ${SETTINGS}.`)
+  async function signedIn(app: App): Promise<string> {
+    const has = signed.get(app.id)
+    if (has && has.until > Date.now()) return has.jwt
+    const again = `disconnect ${app.owner} and connect it again in ${SETTINGS}.`
+    const key = await deps.key.get(app.owner.toLowerCase())
+    if (!key) throw new RpcError('not_connected', `The key of ${app.owner}’s GitHub App is gone: ${again}`)
     let jwt: string
     // A key that isn't one is never quoted in what's wrong with it.
-    try { jwt = jwtOf(app, key) } catch { throw new RpcError('not_connected', `The GitHub App’s key can’t be read: disconnect GitHub and connect it again in ${SETTINGS}.`) }
-    signed = { jwt, until: Date.now() + 5 * 60_000, app: app.id }
+    try { jwt = jwtOf(app, key) } catch { throw new RpcError('not_connected', `The key of ${app.owner}’s GitHub App can’t be read: ${again}`) }
+    if (there(app)) signed.set(app.id, { jwt, until: Date.now() + 5 * 60_000 })
     return jwt
   }
 
-  // ── The App ───────────────────────────────────────────────────────────────────────────────────────────────────
+  // ── The Apps ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Begin connecting: the page of this computer's that leads to GitHub. Begun again, the one before is over. */
-  async function connect(): Promise<{ url: string }> {
+  /**
+   * Begin connecting an account: the page of this computer's that leads to GitHub, to make an App in `organization`, or
+   * the account of whoever is signed in there. Begun again, the one before is over.
+   */
+  async function connect(organization?: string): Promise<{ url: string }> {
     await load
-    if (kept.app) throw new RpcError('connected', 'GitHub is connected already')
+    if (organization !== undefined) {
+      if (!isAccount(organization)) throw new RpcError('invalid_params', 'That isn’t an organization’s name on GitHub')
+      const its = await github.account(organization)
+      if (!its) throw new RpcError('not_found', `There’s no ${organization} on GitHub.`)
+      if (!its.organization) throw new RpcError('invalid_params', `${its.login} is a person’s account, not an organization.`)
+      organization = its.login
+      if (appFor(organization)) throw new RpcError('connected', `${organization} is connected already`)
+    } else if (kept.apps.some((a) => !a.organization)) throw new RpcError('connected', 'Your own account is connected already')
+    const where = organization ?? 'Your account'
     open?.close()
     connectProblem = undefined
-    const mine: Connecting = await connecting(github, {
-      ...(deps.timing?.connectFor ? { last: deps.timing.connectFor } : {}),
+    const mine: Connecting & { organization?: string } = Object.assign(await connecting(github, {
+      ...(organization ? { organization } : {}), ...(deps.timing?.connectFor ? { last: deps.timing.connectFor } : {}),
       async made(app, key) {
-        if (closed || open !== mine) throw new Error('it was given up meanwhile. Delete the App on GitHub')
+        const undo = 'Delete it there'
+        if (closed || open !== mine) throw new Error(`it was given up meanwhile, and the App ${app.name} made. ${undo}`)
+        if (organization ? !app.organization || !sameOwner(app.owner, organization) : app.organization) throw new Error(`the App ${app.name} was made in ${app.owner}, not ${organization ?? 'your own account'}. ${undo}`)
+        if (appFor(app.owner)) throw new Error(`${app.owner} is connected already. ${undo}: ${app.name}`)
         // The key first: an App without it is one to make again.
         try {
-          await deps.key.set(key)
-          kept.app = app
+          await deps.key.set(app.owner.toLowerCase(), key)
+          kept.apps = [...kept.apps, app].sort((a, b) => Number(Boolean(a.organization)) - Number(Boolean(b.organization)) || a.owner.localeCompare(b.owner))
           await save()
         } catch (error) {
-          delete kept.app
-          await deps.key.set(null).catch(() => {})
-          throw new Error(`the App ${app.name} was made, but couldn’t be kept here (${message(error)}): delete it on GitHub`)
+          kept.apps = kept.apps.filter((a) => a !== app)
+          await deps.key.set(app.owner.toLowerCase(), null).catch(() => {})
+          throw new Error(`the App ${app.name} was made, but couldn’t be kept here (${message(error)}). ${undo}`)
         }
-        look(Date.now() + LOOK_FOR)
+        look(app, Date.now() + LOOK_FOR)
       },
       over(error) {
         if (open !== mine) return
         open = undefined
-        connectProblem = error && `Not connected: ${error}`
-        if (error) console.error(`cloud-machines: connecting GitHub: ${error}`)
+        connectProblem = error && `${where} isn’t connected: ${error}`
+        if (error) console.error(`cloud-machines: connecting GitHub: ${connectProblem}`)
         show()
       },
-    })
+    }), organization ? { organization } : {})
     if (closed) { mine.close(); throw new Error('Cloud machines is stopping') }
+    // Another begun while this one was: the last is the one.
+    open?.close()
     open = mine
     show()
     return { url: mine.url }
   }
 
-  /** Where the App is installed, asked now. What's wrong is said in what's shown. */
-  async function check(): Promise<void> {
+  /** Where each App is installed, asked now. What's wrong with one is said with it, and says nothing of another. */
+  async function check(only?: App): Promise<void> {
     await load
-    if (!kept.app) return
-    const before = JSON.stringify(installed && [installed.list, installed.names])
-    try {
-      const jwt = await signedIn()
-      const list = await github.installations(jwt)
-      const each = await Promise.all(list.filter((i) => !i.suspended).map((i) => github.repositories(jwt, i.id)))
-      installed = { list, names: each.flatMap((e) => e.names).sort((a, b) => a.localeCompare(b)), more: each.some((e) => e.more), at: Date.now() }
-      checkProblem = undefined
-    } catch (error) {
-      if (!(error instanceof GitHubError && (error.status === 401 || error.status === 404))) checkProblem = `Where the App is installed couldn’t be asked: ${message(error)}`
-      else checkProblem = 'GitHub no longer knows the App: it was deleted there. Disconnect it here, and connect again.'
-      console.error(`cloud-machines: ${checkProblem}`)
-    }
+    const known = () => JSON.stringify([...installed])
+    const before = known()
+    await Promise.all(kept.apps.filter((app) => !only || app === only).map(async (app) => {
+      try {
+        const jwt = await signedIn(app)
+        const list: Installation[] = (await github.installations(jwt)).filter((i) => !i.suspended && sameOwner(i.owner, app.owner))
+        const each = await Promise.all(list.map((i) => github.repositories(jwt, i.id)))
+        if (!there(app)) return
+        installed.set(app.id, { all: list.some((i) => i.all), names: each.flatMap((e) => e.names).sort((a, b) => a.localeCompare(b)), more: each.some((e) => e.more) })
+        problems.delete(app.id)
+      } catch (error) {
+        if (!there(app)) return
+        problems.set(app.id, error instanceof GitHubError && (error.status === 401 || error.status === 404)
+          ? 'GitHub no longer knows the App: it was deleted there. Disconnect it here, and connect again.'
+          : `Where the App is installed couldn’t be asked: ${message(error)}`)
+        console.error(`cloud-machines: ${app.owner}: ${problems.get(app.id)}`)
+      }
+    }))
     show()
-    if (JSON.stringify(installed && [installed.list, installed.names]) !== before) deps.changed()
+    if (known() !== before) deps.changed()
   }
   /** Looked at until it's on a repository: the user is choosing them on GitHub meanwhile. */
-  function look(until: number) {
-    clearTimeout(looking)
-    if (closed) return
-    void track(check()).then(() => {
-      if (closed || !kept.app || installed?.names.length || Date.now() > until) return
-      looking = setTimeout(() => look(until), deps.timing?.lookEvery ?? LOOK_EVERY)
-      looking.unref?.()
+  function look(app: App, until: number) {
+    clearTimeout(looking.get(app.id))
+    if (closed || !there(app)) return
+    void track(check(app)).then(() => {
+      if (closed || !there(app) || installed.get(app.id)?.names.length || Date.now() > until) return
+      const timer = setTimeout(() => look(app, until), deps.timing?.lookEvery ?? LOOK_EVERY)
+      timer.unref?.()
+      looking.set(app.id, timer)
     })
   }
 
-  /** The key and all that came of it gone from here, every token revoked first. The App stays at GitHub, to be deleted there. */
-  async function disconnect(): Promise<void> {
+  /**
+   * An account's key and all that came of it gone from here, every token revoked first, and access off for the projects
+   * whose repository is its own (and any whose can't be told). The App stays at GitHub, to be deleted there.
+   */
+  async function disconnect(owner: string): Promise<void> {
     await load
-    open?.close()
-    clearTimeout(looking)
+    const app = appFor(owner)
+    if (!app) throw new RpcError('not_found', `GitHub isn’t connected for ${owner}`)
+    clearTimeout(looking.get(app.id))
     await revokeAll()
-    await deps.key.set(null)
-    signed = undefined
-    installed = undefined
-    connectProblem = checkProblem = undefined
-    kept = { projects: [] }
+    await deps.key.set(app.owner.toLowerCase(), null)
+    for (const kind of [signed, installed, problems, looking]) kind.delete(app.id)
+    connectProblem = undefined
+    const off = new Set<string>()
+    for (const id of kept.projects) {
+      const repository = await repositoryHere(id)
+      if (!repository || sameOwner(ownerOf(repository), app.owner)) off.add(id)
+    }
+    kept.apps = kept.apps.filter((a) => a !== app)
+    kept.projects = kept.projects.filter((id) => !off.has(id))
     await save()
     // One asked for since.
     await revokeAll()
@@ -203,15 +247,28 @@ export function createGitHubAccess(deps: GitHubDeps) {
   /** What stands in the way of a project's access, in words for its settings; `fix`, where that's done. */
   async function lacking(repository: string | undefined): Promise<Pick<GitHubProject, 'missing' | 'fix'>> {
     if (!repository) return { missing: 'Its origin isn’t a repository on github.com.' }
-    const { app } = kept
-    if (!app) return { missing: 'Connect GitHub first.', fix: { label: 'Open Settings', settings: true } }
+    const owner = ownerOf(repository)
+    const app = appFor(owner)
+    if (!app) {
+      const organization = await isOrganization(owner)
+      // Someone's own account is connected by them alone, signed in as themselves; the user's is.
+      if (!organization && kept.apps.some((a) => !a.organization)) return { missing: `It’s in ${owner}’s own account, which only they can connect.` }
+      return { missing: `GitHub isn’t connected for ${owner}.`, fix: { label: `Connect ${owner}`, connect: { owner, ...(organization ? { organization: true as const } : {}) } } }
+    }
     let on: { suspended: boolean } | null
-    try { on = await github.installationOf(await signedIn(), repository) } catch (error) { return { missing: `Whether the App is on ${repository} isn’t known: ${message(error)}.` } }
+    try { on = await github.installationOf(await signedIn(app), repository) } catch (error) { return { missing: `Whether the App is on ${repository} isn’t known: ${message(error)}.` } }
     if (on?.suspended) return { missing: `The App is suspended on ${repository}.`, fix: { label: 'Open GitHub', url: github.installUrl(app) } }
-    if (on) return {}
-    // A private App goes on its owner's repositories alone.
-    if (app.owner && app.owner.toLowerCase() !== ownerOf(repository).toLowerCase()) return { missing: `The App is ${app.owner}’s own, so it can’t be put on ${ownerOf(repository)}’s repositories.` }
-    return { missing: `The App isn’t on ${repository}.`, fix: { label: 'Add it on GitHub', url: github.installUrl(app) } }
+    return on ? {} : { missing: `The App isn’t on ${repository}.`, fix: { label: 'Add it on GitHub', url: github.installUrl(app) } }
+  }
+  /** Taken for one while GitHub can't say: the user says otherwise as they connect it. */
+  async function isOrganization(owner: string): Promise<boolean> {
+    const known = kinds.get(owner.toLowerCase())
+    if (known !== undefined) return known
+    try {
+      const its = await github.account(owner)
+      if (its) kinds.set(owner.toLowerCase(), its.organization)
+      return its?.organization ?? true
+    } catch (error) { console.error(`cloud-machines: whose account ${owner} is: ${message(error)}`); return true }
   }
 
   async function project(id: string): Promise<GitHubProject> {
@@ -268,10 +325,12 @@ export function createGitHubAccess(deps: GitHubDeps) {
     if (its.length > 1 && its.some((h) => !sameRepository(h.repository, its[0]!.repository))) throw new RpcError('which', `This VM has access to ${its.map((h) => h.repository).join(' and ')}: run it in one’s checkout, or name it (gh -R).`)
     const { repository } = its[0]!
     // Asked each time: taken off the repository there, or the App deleted, it's over at once.
-    const jwt = await signedIn()
+    const app = appFor(ownerOf(repository))
+    if (!app) throw new RpcError('not_connected', `GitHub isn’t connected for ${ownerOf(repository)}: connect it in ${SETTINGS}.`)
+    const jwt = await signedIn(app)
     let on: { id: number; suspended: boolean } | null
     try { on = await github.installationOf(jwt, repository, signal) } catch (error) {
-      if (error instanceof GitHubError && error.status === 401) throw new RpcError('not_connected', `GitHub no longer knows the App: connect it again in ${SETTINGS}.`)
+      if (error instanceof GitHubError && error.status === 401) throw new RpcError('not_connected', `GitHub no longer knows ${app.owner}’s App: connect it again in ${SETTINGS}.`)
       throw error
     }
     if (!on || on.suspended) {
@@ -363,15 +422,16 @@ export function createGitHubAccess(deps: GitHubDeps) {
     /** Whether a VM has access as far as is known without asking GitHub, and to what: what its agent is told. */
     async tells(vm: Asking): Promise<string[]> {
       await load
-      if (!kept.app) return []
-      const known = installed
-      return (await granted(vm)).map((h) => h.repository).filter((r) => !known || known.more || known.names.some((n) => sameRepository(n, r)) || known.list.some((i) => i.all && i.owner.toLowerCase() === ownerOf(r).toLowerCase()))
+      return (await granted(vm)).map((h) => h.repository).filter((r) => {
+        const app = appFor(ownerOf(r)), known = app && installed.get(app.id)
+        return app && (!known || known.all || known.more || known.names.some((n) => sameRepository(n, r)))
+      })
     },
-    begin() { void load.then(() => { if (kept.app && !closed) return track(check()) }).catch((error) => console.error(`cloud-machines: GitHub: ${message(error)}`)) },
+    begin() { void load.then(() => { if (kept.apps.length && !closed) return track(check()) }).catch((error) => console.error(`cloud-machines: GitHub: ${message(error)}`)) },
     /** This extension goes: its address, and every token there is. */
     async close() {
       closed = true
-      clearTimeout(looking)
+      for (const timer of looking.values()) clearTimeout(timer)
       clearTimeout(retry)
       open?.close()
       await revokeAll()
