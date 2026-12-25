@@ -318,20 +318,23 @@ const refsUnder = async (git: Git, checkout: string, under: string) =>
 /** What must be held of a repository, by its name under `heldOf`. */
 const wantedOf = (repo: Repo) => new Map([
   ...repo.refs.map((r): [string, string] => [/^refs\/(heads|tags)\//.test(r.name) ? r.name.slice('refs/'.length) : `other/${r.name.slice('refs/'.length)}`, r.object]),
-  ...tipsOf(repo, true).map((tip, n): [string, string] => [`out/${n}`, tip]),
+  ...tipsOf(repo, false).map((tip, n): [string, string] => [`out/${n}`, tip]),
 ])
 const alike = (a: Map<string, string>, b: Map<string, string>) => a.size === b.size && [...a].every(([name, at]) => b.get(name) === at)
 
 /**
  * All that's on a VM brought here as it goes to sleep, asking nothing and touching no branch or tag here: its inventory,
  * and every commit in refs of ours. What's here already from the last time isn't fetched again. `holding`: told of each
- * checkout before anything's written there. A checkout gone, a ref that didn't come: a throw, and there's no pack.
+ * checkout before anything's written there. A checkout gone, a ref that didn't come: a throw, and there's no pack. Nor with a
+ * stash there: it's asked about once the VM is up.
  */
 export async function packHome(vm: Vm, git: Git, { id, every, placeOf, holding, signal }: {
   id: string; every: boolean; signal: AbortSignal
   placeOf(dir: string, inventory: Inventory): Promise<Place>
   holding(checkout: string): Promise<void>
-}, { inventory, line }: { inventory: Inventory; line: string }): Promise<Pack> {
+}, { inventory, line }: { inventory: Inventory; line: string }): Promise<Pack | undefined> {
+  // Not the user's to find here before they've said what's to become of it: a stash may have files git doesn't keep.
+  if (inventory.repos.some((repo) => repo.stashes.length)) return undefined
   const repos: Pack['repos'] = []
   for (const repo of inventory.repos) {
     signal.throwIfAborted()
@@ -341,24 +344,26 @@ export async function packHome(vm: Vm, git: Git, { id, every, placeOf, holding, 
     if (!checkout) continue
     const under = heldOf(id, repo.dir)
     const wanted = wantedOf(repo)
-    if (alike(await refsUnder(git, checkout, under), wanted)) continue
+    const here = await refsUnder(git, checkout, under)
+    if (alike(here, wanted)) continue
     await holding(checkout)
-    const tips = tipsOf(repo, true)
+    // What's gone there goes here first: one may be where a folder of another's is to be.
+    for (const name of here.keys()) if (!wanted.has(name)) await dropRef(git, checkout, `${under}/${name}`)
+    const tips = tipsOf(repo, false)
     if (tips.length) await vm.handOver({ message: '', staged: '', commit: [], out: [{ dir: repo.dir, commits: tips }] })
-    else await clearUnder(git, checkout, `${under}/out`)
     signal.throwIfAborted()
     // By itself, with nobody waiting: no hook of the user's runs for it, nor a clean-up of their repository.
-    await git.run(checkout, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.hooksPath=/dev/null', ...FETCH, '--prune', vm.source(repo.dir).url, ...specsOf(repo, tips.length > 0, undefined, under)], { signal })
+    await git.run(checkout, ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.hooksPath=/dev/null', ...FETCH, vm.source(repo.dir).url, ...specsOf(repo, tips.length > 0, undefined, under)], { signal })
     if (!alike(await refsUnder(git, checkout, under), wanted)) throw new Error('something changed there as it was brought here')
   }
   return { every, line, inventory, repos }
 }
 
-async function clearUnder(git: Git, checkout: string, under: string) {
-  for (const name of (await refsUnder(git, checkout, under)).keys()) await git.run(checkout, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '-d', `${under}/${name}`])
-}
+const dropRef = (git: Git, checkout: string, ref: string) => git.run(checkout, ['-c', 'core.hooksPath=/dev/null', 'update-ref', '-d', ref])
 /** What was held here of a VM (`packHome`), let go of. */
-export const letGoOf = (git: Git, checkout: string, id: string) => clearUnder(git, checkout, heldBy(id))
+export async function letGoOf(git: Git, checkout: string, id: string) {
+  for (const name of (await refsUnder(git, checkout, heldBy(id))).keys()) await dropRef(git, checkout, `${heldBy(id)}/${name}`)
+}
 
 /** A VM as it was packed, for `bringHome` while it sleeps: undefined when what was brought isn't all here any more, or its checkout is another. */
 export async function packedVm(pack: Pack, git: Git, id: string, placeOf: (dir: string, inventory: Inventory) => Promise<Place>): Promise<Vm | undefined> {

@@ -1,4 +1,4 @@
-// A VM packed as it goes to sleep, and put away by that while it sleeps: every kind of thing git keeps is here already, in
+// A VM packed as it goes to sleep, and put away by that while it sleeps: every branch, tag and commit on neither is here already, in
 // refs no branch list shows; what's asked and brought is as if it were awake; nothing done there at any moment around the
 // packing and the pause is lost; and wherever it isn't certain it's as it went to sleep, there's no sign that it is, so
 // the core wakes it. Against real repositories and the stand-in for Cubicle (the look itself: scripts.test.ts).
@@ -26,12 +26,11 @@ const ran = (v: Vm) => v.w.fake.commandsOf(boxOf(v).id).map((c) => c.argv[3] ?? 
 /** How many times git reached for it from here. */
 const mine = (v: Vm) => v.w.fake.seen.length
 
-it('is put away by what it was packed with, never reached for: every branch, tag, detached tip and stash, a name taken here asked about', async () => {
+it('is put away by what it was packed with, never reached for: every branch, tag, and detached tip, a name taken here asked about', async () => {
   const v = await vm('p1')
   const { cwd, home, branch } = v
   const own = await commit(cwd, 'one.txt')
-  await writeFile(join(cwd, 'README.md'), 'stashed')
-  await git(cwd, 'stash', 'push', '-qm', 'half an idea')
+  await writeFile(join(cwd, 'README.md'), 'changed')
   await git(cwd, 'worktree', 'add', '-q', '--detach', '../loose', 'main')
   const loose = await commit(join(cwd, '..', 'loose'), 'loose.txt')
   await git(cwd, 'worktree', 'add', '-q', '../on-main', 'main')
@@ -54,7 +53,7 @@ it('is put away by what it was packed with, never reached for: every branch, tag
   if (brought === 'start') throw new Error('it asked to be started')
   expect(v.w.fake.seen.slice(before).filter((r) => r.method !== 'GET')).toEqual([])
   expect(boxOf(v).state).toBe('paused')
-  expect(job.said.asked.map((q) => [q.id.split(':')[0], q.title])).toEqual([['files', 'Commit 1 change before archiving?'], ['name', 'Not archived: main is already a branch here, with other commits']])
+  expect(job.said.asked.map((q) => [q.id.split(':')[0], q.title])).toEqual([['files', 'Commit 1 file before archiving?'], ['name', 'Not archived: main is already a branch here, with other commits']])
   for (const sha of [own, loose, onMain, ...brought.checkouts[0]!.commits]) expect(await has(home, sha), sha).not.toBe('')
   expect(await at(home, 'rev-parse', branch, 'main-2')).toBe(`${tip}\n${onMain}`)
   expect(brought.ended.title).toBe(`${branch} is on this computer`)
@@ -82,7 +81,6 @@ it('asks for the VM to commit something there, and once it’s up the answer sta
 const WORK: Record<string, (cwd: string) => Promise<unknown>> = {
   file: (cwd) => writeFile(join(cwd, 'late.txt'), 'late'),
   commit: (cwd) => commit(cwd, 'late.txt'),
-  stash: async (cwd) => { await writeFile(join(cwd, 'README.md'), 'late'); await git(cwd, 'stash', '-q') },
   detached: async (cwd) => { await git(cwd, 'checkout', '-q', '--detach'); await commit(cwd, 'late.txt') },
 }
 it('has no sign of a sleep something was done before that isn’t in its pack, whatever it was and whenever', async () => {
@@ -103,15 +101,29 @@ it('has no sign of a sleep something was done before that isn’t in its pack, w
     // Before it's packed: it's in it.
     const before = await sleep(v)
     expect(before.sleep, `${what}, before`).toBeTruthy()
-    const now = await at(v.cwd, 'rev-parse', what === 'stash' ? 'refs/stash' : 'HEAD')
+    const now = await at(v.cwd, 'rev-parse', 'HEAD')
     expect(what === 'file' ? JSON.stringify(before.pack) : await refs(v.home), what).toContain(what === 'file' ? 'late.txt' : now)
     // Between the pack and the last look.
     await v.owner.start(v.machine)
-    const after = await sleep(v, async () => { await writeFile(join(v.cwd, 'README.md'), `later ${what}`); if (what !== 'file') await git(v.cwd, what === 'stash' ? 'stash' : 'commit', ...(what === 'stash' ? ['-q'] : ['-qam', 'later'])) })
+    const after = await sleep(v, async () => { await writeFile(join(v.cwd, 'README.md'), `later ${what}`); if (what !== 'file') await git(v.cwd, 'commit', '-qam', 'later') })
     expect(after.sleep, `${what}, after`).toBeUndefined()
     expect(boxOf(v).state).toBe('paused')
   }
 }, 120_000)
+
+it('keeps no stash here: with one there, whenever it was made, there’s no pack or no sign, and it’s asked about once it’s up', async () => {
+  const v = await vm('s1')
+  const between = async () => { await writeFile(join(v.cwd, 'README.md'), 'stashed'); await writeFile(join(v.cwd, 'secret.txt'), 'x'); await git(v.cwd, 'stash', 'push', '-q', '--include-untracked') }
+  expect((await sleep(v, between)).sleep).toBeUndefined()
+  await v.owner.start(v.machine)
+  const again = await sleep(v)
+  expect(again).toEqual({ pack: undefined, sleep: undefined })
+  await expect(at(v.home, 'cat-file', '-t', await at(v.cwd, 'rev-parse', 'refs/stash'))).rejects.toThrow()
+  await v.owner.start(v.machine)
+  const job = fakeJob('job', { 'files:': 'delete' })
+  await v.archive({}, job)
+  expect(job.said.asked[0]!.items).toEqual([expect.stringMatching(/^Stash: /)])
+}, 40_000)
 
 it('has no sign while something of the user’s runs there, a file can’t be read, or Cubicle says nothing of when it’d be deleted; it sleeps all the same', async () => {
   const v = await vm('p3')
@@ -151,6 +163,10 @@ it('knows another sleep from its own: started behind this computer’s back and 
   box.failure = 'The Box’s host restarted. Waiting for recovery.'
   expect(await v.owner.slept(v.machine)).toBeUndefined()
   box.failure = null
+  // Its disk put back from a snapshot while it's paused: when it'd be deleted stays as it was, its memory doesn't.
+  box.forgot = true
+  expect(await v.owner.slept(v.machine)).toBeUndefined()
+  box.forgot = false
   box.state = 'running'
   box.expiresAt = null
   expect(await v.owner.slept(v.machine)).toBeUndefined()
@@ -170,11 +186,16 @@ it('fetches nothing twice for a VM that sleeps and wakes, only what’s new, and
   for (let n = 0; n < 3; n++) { expect((await sleep(v)).sleep).toBeTruthy(); await v.owner.start(v.machine) }
   expect(fetches).toBe(1)
   const two = await commit(v.cwd, 'two.txt')
-  // A branch where a folder of branches is now.
+  // A branch where a folder of branches is now; and a ref of another sort, there at one sleep and gone by the next.
+  await git(v.cwd, 'update-ref', 'refs/notes/mine', 'HEAD~1')
+  expect((await sleep(v)).sleep).toBeTruthy()
+  expect(await refs(v.home)).toContain('/other/notes/mine ')
+  await v.owner.start(v.machine)
+  await git(v.cwd, 'update-ref', '-d', 'refs/notes/mine')
   await git(v.cwd, 'branch', '-D', 'lane')
   await git(v.cwd, 'branch', 'lane/a')
   expect((await sleep(v)).sleep).toBeTruthy()
-  expect(fetches).toBe(2)
+  expect(fetches).toBe(3)
   const held = await refs(v.home)
   expect(held).toContain(two)
   expect(held).toContain('/heads/lane/a ')

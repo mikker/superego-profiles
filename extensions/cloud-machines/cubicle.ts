@@ -22,7 +22,7 @@ const ANSWER_MS = 120_000
 
 type CubicleBox = {
   id: string; name: string; size: string; state: string; labels: Record<string, string>; environment: string | null
-  expiresAt: string | null; failure: string | null; ssh?: { user: string; host: string | null } | null
+  expiresAt: string | null; memorySaved: boolean; failure: string | null; ssh?: { user: string; host: string | null } | null
 }
 type CubicleSnapshot = { id: string; name: string; state: Snapshot['state']; size: string; failure: string | null; createdAt: string }
 type Page<T> = { items: T[]; next: string | null }
@@ -34,7 +34,7 @@ const STATES: Record<string, BoxState> = {
 
 const toBox = (b: CubicleBox, homeOf?: (id: string) => string): Box => ({
   id: b.id, name: b.name, size: b.size, state: STATES[b.state] ?? 'unknown', labels: b.labels ?? {}, environment: b.environment,
-  expiresAt: b.expiresAt ? Date.parse(b.expiresAt) : null, failure: b.failure,
+  expiresAt: b.expiresAt ? Date.parse(b.expiresAt) : null, memorySaved: b.memorySaved === true, failure: b.failure,
   // The SSH Gateway takes the Box's id as the user and starts a paused one (the trial's finding).
   sshTarget: b.ssh?.host ? `${b.id}@${b.ssh.host}` : null,
   home: homeOf?.(b.id) ?? HOME,

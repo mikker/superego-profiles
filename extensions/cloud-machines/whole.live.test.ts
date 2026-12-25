@@ -202,7 +202,7 @@ describe.skipIf(!key)('a thread’s whole life on a VM, live', () => {
       say('archived', { commits: await at(farm, 'log', '--oneline', 'main..feed-them'), left: engine!.kept().machines.length })
     }
 
-    // 5. Two more, each put to sleep with all it has brought here first. One is started and paused behind this computer's back,
+    // 5. Two more, each put to sleep with all it has brought here first. One is started and paused behind this computer's back (ssh, its idle timer),
     // so it's woken to be archived, as any was before; the other is archived as it sleeps.
     const { owner } = engine!
     const took: Record<string, number> = {}
@@ -244,10 +244,15 @@ describe.skipIf(!key)('a thread’s whole life on a VM, live', () => {
       await down()
       expect((await owner.slept(to.machine))!).toBe(String((await c.get(vm))!.expiresAt))
       if (behind) {
-        await c.start(vm)
+        // By Cubicle's ssh gateway, which starts it; and it's paused by its own idle timer.
+        const sign = await owner.slept(to.machine)
+        await c.setIdle(vm, 60)
+        const by = spawn('ssh', ['-a', '-x', '-T', '-o', 'BatchMode=yes', '--', `${vm}@ssh.cubicle.sh`, 'cd ~/dev/farm && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm more'], { stdio: 'inherit' })
+        expect(await new Promise((r) => by.on('exit', r))).toBe(0)
         say('Superego there, started behind its back', await run('ps -o stat= -p $(XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show --value -p MainPID superego.service); ls ~/.superego-cloud/held 2>&1'))
-        await run(`cd ~/dev/farm && echo more > more.txt && git add . && git -c user.name=t -c user.email=t@t commit -qm more`)
-        await c.pause(vm)
+        await home.until(async () => { const b = await c.get(vm); return b?.state === 'asleep' && b.expiresAt !== null }, 'paused by its idle timer', 300_000)
+        say('its sign, before and after', [sign, await owner.slept(to.machine)])
+        expect(await owner.slept(to.machine)).not.toBe(sign)
       }
       const links = reached.length
       const said: string[] = []

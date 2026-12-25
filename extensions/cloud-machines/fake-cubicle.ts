@@ -24,6 +24,8 @@ export type FakeBox = {
   id: string; name: string; size: string; state: State; labels: Record<string, string>; environment: string | null
   pauseOnIdleSeconds: number | null; expiresAt: string | null; sourceSnapshotId: string | null; home: string; createdAt: string
   failure?: string | null
+  /** Paused, its memory isn't kept (its disk was put back from a snapshot). */
+  forgot?: boolean
 }
 type FakeCommand = {
   id: string; box: string; argv: string[]; state: 'pending' | 'running' | 'complete' | 'timeout' | 'cancelled' | 'failed'
@@ -164,7 +166,7 @@ export async function fakeCubicle(options: FakeOptions) {
   }
   const boxJson = (b: FakeBox) => ({
     id: b.id, name: b.name, org: { id: 'org-1', name: 'acme' }, size: b.size, baseImage: 'debian-cloud', isDesktop: false,
-    environment: b.environment, labels: b.labels, state: b.state, memorySaved: b.state === 'paused', failure: b.failure ?? null,
+    environment: b.environment, labels: b.labels, state: b.state, memorySaved: b.state === 'paused' && !b.forgot, failure: b.failure ?? null,
     pauseOnIdleSeconds: b.pauseOnIdleSeconds, lastActivityAt: null, pauseAt: null, expiresAt: b.expiresAt,
     createdBy: { id: 'acme/api', identity: 'acme/api' }, sourceSnapshotId: b.sourceSnapshotId, forkedFrom: null,
     ssh: { user: 'cubicle', host: 'ssh.cubicle.test', command: `ssh ${b.id}@ssh.cubicle.test`, hostname: `${b.name}.acme.cubicle.test`, hostKey: null },

@@ -1541,7 +1541,7 @@ export function createEngine(deps: Deps) {
       packing.set(rec.id, over)
       try { return await work } finally { if (packing.get(rec.id) === over) packing.delete(rec.id) }
     },
-    /** When its Box would be deleted: Cubicle sets that anew at each pause, to the millisecond, and takes it off at each start. */
+    /** When its Box would be deleted (`signIn`): Cubicle sets that anew at each pause, to the millisecond, and takes it off at each start. */
     async slept(link: string, { signal }: Limit = {}): Promise<string | undefined> {
       const rec = await until(signal, named(link))
       return signIn(await until(signal, stands(rec, await providerOf(rec.provider))))
@@ -1637,8 +1637,12 @@ export function createEngine(deps: Deps) {
     })().finally(() => { if (lettingGo.get(rec.id) === going) lettingGo.delete(rec.id) })
     lettingGo.set(rec.id, going)
   }
-  /** The sign of the sleep a Box is in, if it's in one. */
-  const signIn = (b: Box | null) => b?.state === 'asleep' && !b.failure && b.expiresAt ? String(b.expiresAt) : undefined
+  /**
+   * The sign of the sleep a Box is in, if it's in one, checked live for every way in: started by the API, ssh through the
+   * gateway or a preview, and paused by us or its idle timer, it's another. A snapshot put back while it's paused leaves
+   * `expiresAt` as it was, with another disk under it, but never its memory.
+   */
+  const signIn = (b: Box | null) => b?.state === 'asleep' && b.memorySaved && !b.failure && b.expiresAt ? String(b.expiresAt) : undefined
   /** Of the pause that has just been: shown within a second or so, and sooner than it could be started and paused again. */
   async function signOf(p: Provider, id: string, signal?: AbortSignal): Promise<string | undefined> {
     const end = Date.now() + t.signMs

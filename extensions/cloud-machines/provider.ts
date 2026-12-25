@@ -14,6 +14,8 @@ export type Box = {
   environment: string | null
   /** When the provider deletes it for being idle (a paused Box on a plan that expires them), ms since the epoch. */
   expiresAt: number | null
+  /** Asleep with its memory: false once its disk was changed under it (a snapshot put back), or its memory let go. */
+  memorySaved: boolean
   /** What `ssh` reaches it at (`user@host`), with the user's own key; null until the provider says. */
   sshTarget: string | null
   /** Its user's home folder, where commands start. */
