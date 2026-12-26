@@ -57,8 +57,8 @@ fresh capability each time it opens one.
 ## Tests
 
 ```sh
-cd ~/.superego/sources/github.com/mikker/superego-profiles/extensions/gunk
-superego extension test "$PWD"
+cd ~/.superego/sources/github.com/mikker/superego-extensions/extensions/gunk
+superego extension test
 ```
 
 `gunk.live.test.ts` runs the same flows against real servers (an isolated `wrangler dev` of a Gunk checkout, never

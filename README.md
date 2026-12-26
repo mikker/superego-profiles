@@ -1,35 +1,33 @@
-# superego-profiles
+# superego-extensions
 
-Mikkel's [Superego](https://github.com/githubnext/superego) profiles.
+Mikkel's [Superego](https://github.com/githubnext/superego) extensions. Follow each link for setup and usage.
 
-Profiles are roles: a prompt, a model, MCP servers. Tools are extensions, installed for every thread whatever its
-profile (`extensions/<name>/`, each a `daemon.ts` and/or `ui.tsx`), loaded by an agent when the work calls for them,
-and switched on or off in Settings → Extensions.
-
-| Extension | What it is |
+| Extension | What it does |
 | --- | --- |
-| `run` | A folder's dev command (`.superego/run.json`), as a process of Superego's bundled Processes (⌃R). |
-| `tickets` | The `tickets` pane for a folder's tk tickets. |
-| `image-compression` | Compresses images. |
-| `email` | Your Fastmail: the Email pane (Snailblaze's triage and rendering) and tools to read, triage and write email. Set the token in Settings → Email. |
-| `firecrawl` | Web search, a page as Markdown and a site crawled, through [Firecrawl](https://firecrawl.dev). Its key in Settings → Models & Providers, or `FIRECRAWL_API_KEY`. |
-| `cloud-machines` | Cloud VMs ([Cubicle](https://cubicle.sh)): one for a single thread, made where you start it, or kept as a machine like any; prepared by a project's `.agents/setup`, asleep when idle, its work brought home before it goes. Its key in Settings → Extensions & MCP. |
-| `gunk` | A self-hosted [Gunk](https://gunk.work) server: tools to publish, edit, share and watch items, and the `gunk` pane to browse them. Set the server and token in Settings → Gunk. |
-
-| Profile | What it is |
-| --- | --- |
-| `default` | The everyday agent, with the Sentry, Paraframe and Stripe MCP servers. |
-| `lead` | Superego's own Lead (`app:lead`), with the Sentry and Stripe MCP servers. |
-| `biz` | `default` plus Help Scout, 10er (`tenner`), Funnymost, and Sentry MCP servers. |
-| `email` | An email assistant: its threads open on the Email pane. |
+| [cloud-machines](extensions/cloud-machines/README.md#setup) | Starts a Cubicle VM for a thread or keeps it as a machine. Requires a Cubicle API key and a registered SSH key. |
+| [email](extensions/email/README.md#set-up) | Adds a Fastmail pane and tools to read, triage and send mail. Set the token in Settings → Email. |
+| [firecrawl](extensions/firecrawl/README.md#setup) | Searches the web, reads pages as Markdown and crawls sites. Set the key in Settings → Models & Providers or `FIRECRAWL_API_KEY`. |
+| [gunk](extensions/gunk/README.md#setup) | Browses, publishes, edits, shares and watches Gunk items. Set the server and token in Settings → Gunk. |
+| [image-compression](extensions/image-compression/README.md) | Sends smaller images to the model while keeping originals in the thread. Off by default; enable in Settings → Image compression. |
+| [run](extensions/run/README.md#config) | Starts or restarts the dev command in `.superego/run.json` with ⌃R. Requires the bundled Processes extension. |
+| [tickets](extensions/tickets/README.md) | Adds a read-only pane, mentions and search tools for tk tickets in `.tickets/`. |
 
 ## Install
 
 ```sh
-superego profile install git:github.com/mikker/superego-profiles
+superego profile install git:github.com/mikker/superego-extensions
 ```
 
-Each `profiles/<name>/` is a user profile, and each `extensions/<name>/` an installed extension. `superego profile types --user` links its `node_modules` to this
-machine's Superego types.
+Superego uses `profile install` for sources that provide only extensions, too. This installs all seven extensions
+without adding profiles. Choose which to use in Settings → Extensions & MCP.
 
-An extension's tests run in its folder: `cd extensions/tickets && superego extension test`.
+## Migrating from superego-profiles
+
+The `default`, `lead`, `biz` and `email` profiles moved to my dotfiles. Before updating or removing the old source,
+copy any profiles you want to keep from its `profiles/` directory into `~/.superego/profiles/`.
+Use `superego profile sources` to identify the old source, then `superego profile remove <source>` before installing
+the renamed source above. Removing a Git source deletes its local clone.
+
+## Tests
+
+Run `superego extension test` in an extension's directory, for example `extensions/tickets`.

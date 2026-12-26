@@ -12,13 +12,13 @@ Fastmail's JMAP API.
    It goes into Superego's secret store (the macOS Keychain; on Linux the Secret Service, else an encrypted file in
    `~/.superego`). No client, agent or `superego settings` ever sees it, and only you can set it.
    `FASTMAIL_API_TOKEN` in the daemon's environment works too. Needs Superego with extension API 5.8.
-3. Start a thread with the **email** profile (`superego -P email`): it opens on the **Email** pane, and has the mail
-   tools from its first turn. Pin it to keep it at hand; maximize the pane (⌘⇧↩) to read mail full size. In any
-   thread, the pane menu opens the pane too; in an email thread, so do ⌘⇧E and the envelope count in its header.
+3. Open **Email** from the pane menu in any thread. The agent can load the mail tools on request.
+
+If you have your own `email` profile with `load: ['email']`, start it with `superego -P email` to open the pane
+and load the tools from the first turn. In an email thread, ⌘⇧E and the envelope count in the header reopen the pane.
 
 It's an installed extension (this source's `extensions/email`): the daemon half connects as the daemon sets it up, then
-listens to Fastmail's push (its JMAP event source) and polls every few minutes on top. Other threads can load its tools
-on request.
+listens to Fastmail's push (its JMAP event source) and polls every few minutes on top.
 
 ## The pane
 
