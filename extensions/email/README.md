@@ -4,6 +4,9 @@ Your Fastmail inside Superego: a mail pane beside the thread, and an agent that 
 you. A port of [Snailblaze](https://github.com/mikker/snailblaze)'s behaviour and its way of rendering mail, over
 Fastmail's JMAP API.
 
+Fastmail is the default. To try another JMAP server, set **JMAP session URL** in **Settings → Email**
+and use that server’s token. The setup steps below are for Fastmail.
+
 ## Set up
 
 1. Make a Fastmail API token: fastmail.com → Settings → Privacy & Security → Manage API tokens → New API token. Give it

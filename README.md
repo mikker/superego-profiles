@@ -4,8 +4,8 @@ Mikkel's [Superego](https://github.com/githubnext/superego) extensions. Follow e
 
 | Extension | What it does |
 | --- | --- |
-| [cloud-machines](extensions/cloud-machines/README.md#setup) | Starts a Cubicle VM for a thread or keeps it as a machine. Requires a Cubicle API key and a registered SSH key. |
-| [email](extensions/email/README.md#set-up) | Adds a Fastmail pane and tools to read, triage and send mail. Set the token in Settings → Email. |
+| [cloud-machines](extensions/cloud-machines/README.md#setup) | Starts a VM for one thread or keeps it for reuse. Currently supports only Cubicle. Requires an API key and a registered SSH key. |
+| [email](extensions/email/README.md#set-up) | Read, triage and send mail over JMAP. Defaults to Fastmail. Set the token and server in Settings → Email. |
 | [firecrawl](extensions/firecrawl/README.md#setup) | Searches the web, reads pages as Markdown and crawls sites. Set the key in Settings → Models & Providers or `FIRECRAWL_API_KEY`. |
 | [gunk](extensions/gunk/README.md#setup) | Browses, publishes, edits, shares and watches Gunk items. Set the server and token in Settings → Gunk. |
 | [image-compression](extensions/image-compression/README.md) | Sends smaller images to the model while keeping originals in the thread. Off by default; enable in Settings → Image compression. |
