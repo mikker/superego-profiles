@@ -18,15 +18,19 @@ Mikkel's [Superego](https://github.com/githubnext/superego) extensions. Follow e
 superego profile install git:github.com/mikker/superego-extensions
 ```
 
-Superego uses `profile install` for sources that provide only extensions, too. This installs all seven extensions
-without adding profiles. Choose which to use in Settings → Extensions & MCP.
+Superego requires a `profiles/` directory even for extension-only sources. The `.gitkeep` file preserves that
+otherwise empty directory in Git. This installs all seven extensions and no profiles. Choose which extensions to
+use in Settings → Extensions & MCP.
 
 ## Migrating from superego-profiles
 
-The `default`, `lead`, `biz` and `email` profiles moved to my dotfiles. Before updating or removing the old source,
-copy any profiles you want to keep from its `profiles/` directory into `~/.superego/profiles/`.
-Use `superego profile sources` to identify the old source, then `superego profile remove <source>` before installing
-the renamed source above. Removing a Git source deletes its local clone.
+The `default`, `lead`, `biz` and `email` profiles moved to my dotfiles.
+
+1. **Before any updates**, use `superego profile sources` to locate the old source. Copy the profiles you want
+   to keep from its `profiles/` directory into `~/.superego/profiles/`.
+2. Install the new source with the command above. Check that your extensions and profiles work in a new thread.
+3. Existing threads backed by a folder may still refer to old paths. Keep the old source until those threads are
+   finished, then run `superego profile remove <old-source>`. Removing a Git source deletes its local clone.
 
 ## Tests
 
